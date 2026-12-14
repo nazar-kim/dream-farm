@@ -874,7 +874,7 @@ function initThree() {
     initTitleScreen(Boolean(loaded && setupCompleted));
 }
 
-const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.2';
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.3';
 
 function initTitleScreen(hasSavedFarm) {
     isTitleScreen = true;
@@ -1106,6 +1106,95 @@ function setupInputEvents(dom) {
         touchState.twistActive = false;
     };
 
+    const LONG_PRESS_MS = 450;
+    const longPressState = {
+        timer: null,
+        active: false,
+        triggered: false,
+        isTouch: false,
+        clientX: 0,
+        clientY: 0
+    };
+
+    const cancelLongPress = () => {
+        if (longPressState.timer) {
+            clearTimeout(longPressState.timer);
+            longPressState.timer = null;
+        }
+        longPressState.active = false;
+    };
+
+    const canStartLongPress = () => {
+        if (isTitleScreen || isClockMode || gamePhase !== 'playing' || isVisitingNeighbor) return false;
+        const drawerPanel = document.getElementById('drawer-panel');
+        if (drawerPanel && drawerPanel.classList.contains('open')) return false;
+        return true;
+    };
+
+    const scheduleLongPress = (clientX, clientY, isTouch) => {
+        cancelLongPress();
+        longPressState.triggered = false;
+        if (!canStartLongPress()) return;
+
+        longPressState.active = true;
+        longPressState.isTouch = isTouch;
+        longPressState.clientX = clientX;
+        longPressState.clientY = clientY;
+        longPressState.timer = setTimeout(() => {
+            longPressState.timer = null;
+            if (!longPressState.active || !canStartLongPress()) {
+                longPressState.active = false;
+                return;
+            }
+            longPressState.active = false;
+
+            const picked = pickAssetAtScreenPoint(dom, longPressState.clientX, longPressState.clientY, { isTouch });
+            if (!picked) return;
+
+            longPressState.triggered = true;
+            if (picked.kind === 'tile') {
+                selectedTileIndex = picked.index;
+            } else if (picked.kind === 'light') {
+                selectedLightIndex = picked.index;
+            }
+
+            if (navigator.vibrate) {
+                try {
+                    navigator.vibrate(25);
+                } catch {
+                    // 진동 권한 미지원 브라우저 무시
+                }
+            }
+
+            if (isTouch) {
+                enterPlacementMode(false, picked.kind, { silentToast: true });
+                isFollowingCursor = false;
+                touchState.mode = 'single';
+                touchState.hadMultiTouch = false;
+                if (raycastGroundPoint(dom, longPressState.clientX, longPressState.clientY, touchGroundTemp)) {
+                    touchState.dragTouchGroundStartX = touchGroundTemp.x;
+                    touchState.dragTouchGroundStartZ = touchGroundTemp.z;
+                    touchState.dragHasGroundStart = true;
+                    const selPos = getSelectedPlacementPos();
+                    if (selPos) {
+                        touchState.dragObjStartX = selPos.x;
+                        touchState.dragObjStartZ = selPos.z;
+                        touchState.dragActive = true;
+                    }
+                }
+                showToast(`📌 [${picked.label}] 배치 모드! 그대로 드래그해 이동하세요.`);
+            } else {
+                camControl.isDragging = false;
+                camControl.dragMode = null;
+                enterPlacementMode(false, picked.kind, { silentToast: true });
+                isFollowingCursor = true;
+                updatePlacementUI();
+                showToast(`📌 [${picked.label}] 배치 모드! 마우스로 이동 후 클릭해 고정하세요.`);
+            }
+            playClickSound();
+        }, LONG_PRESS_MS);
+    };
+
     dom.addEventListener('mousedown', (e) => {
         if (performance.now() - lastTouchTime < 650) return;
         lastInputWasTouch = false;
@@ -1123,6 +1212,11 @@ function setupInputEvents(dom) {
         camControl.prevY = e.clientY;
         camControl.downX = e.clientX;
         camControl.downY = e.clientY;
+        if (camControl.dragMode === 'orbit') {
+            scheduleLongPress(e.clientX, e.clientY, false);
+        } else {
+            cancelLongPress();
+        }
     });
 
     dom.addEventListener('mousemove', (e) => {
@@ -1139,6 +1233,11 @@ function setupInputEvents(dom) {
 
     window.addEventListener('mousemove', (e) => {
         if (performance.now() - lastTouchTime < 650) return;
+        if (longPressState.active && !longPressState.isTouch) {
+            if (Math.hypot(e.clientX - longPressState.clientX, e.clientY - longPressState.clientY) >= 6) {
+                cancelLongPress();
+            }
+        }
         if (!camControl.isDragging) return;
         const dx = e.clientX - camControl.prevX;
         const dy = e.clientY - camControl.prevY;
@@ -1155,6 +1254,11 @@ function setupInputEvents(dom) {
 
     window.addEventListener('mouseup', (e) => {
         if (performance.now() - lastTouchTime < 650) return;
+        cancelLongPress();
+        if (longPressState.triggered && !longPressState.isTouch) {
+            longPressState.triggered = false;
+            return;
+        }
         if (!camControl.isDragging) return;
         const wasOrbit = camControl.dragMode === 'orbit';
         camControl.isDragging = false;
@@ -1166,6 +1270,7 @@ function setupInputEvents(dom) {
     });
 
     dom.addEventListener('wheel', (e) => {
+        cancelLongPress();
         e.preventDefault();
         camControl.targetRadius = Math.max(
             camControl.minRadius,
@@ -1203,10 +1308,14 @@ function setupInputEvents(dom) {
                     touchState.dragObjStartX = selPos.x;
                     touchState.dragObjStartZ = selPos.z;
                 }
+            } else {
+                scheduleLongPress(t.clientX, t.clientY, true);
             }
         } else if (e.touches.length === 2) {
+            cancelLongPress();
             initTwoFingerState(e.touches);
         } else if (e.touches.length > 2) {
+            cancelLongPress();
             touchState.hadMultiTouch = true;
             touchState.mode = 'none';
             touchState.dragActive = false;
@@ -1222,6 +1331,12 @@ function setupInputEvents(dom) {
 
         // 1손가락: 일반 모드(playing)에서는 자유 회전(상하+좌우), 배치 모드에서는 트랙패드식 상대 드래그 이동
         if (e.touches.length === 1 && touchState.mode === 'single' && !touchState.hadMultiTouch) {
+            if (longPressState.active && longPressState.isTouch) {
+                const tCheck = e.touches[0];
+                if (Math.hypot(tCheck.clientX - longPressState.clientX, tCheck.clientY - longPressState.clientY) >= 10) {
+                    cancelLongPress();
+                }
+            }
             if (gamePhase !== 'placing') {
                 if (gamePhase === 'playing') {
                     const t = e.touches[0];
@@ -1316,6 +1431,7 @@ function setupInputEvents(dom) {
 
     dom.addEventListener('touchend', (e) => {
         lastTouchTime = performance.now();
+        cancelLongPress();
 
         if (!isTitleScreen && touchState.mode === 'single' && !touchState.hadMultiTouch && e.changedTouches.length === 1) {
             const touch = e.changedTouches[0];
@@ -1351,8 +1467,125 @@ function setupInputEvents(dom) {
 
     dom.addEventListener('touchcancel', () => {
         lastTouchTime = performance.now();
+        cancelLongPress();
         resetTouchState();
     });
+
+    window.addEventListener('blur', cancelLongPress);
+}
+
+const assetHitBoxTemp = new THREE.Box3();
+const assetHitPointTemp = new THREE.Vector3();
+
+/**
+ * 화면 좌표 레이캐스트로 3D 바운딩 박스 기준 가장 가까운 애셋(조명·타일·소품·텃밭·농막)을 찾고,
+ * 빗나갈 경우 지면 평면 좌표 판정으로 폴백합니다.
+ */
+function pickAssetAtScreenPoint(dom, clientX, clientY, { isTouch = false } = {}) {
+    const rect = dom.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+
+    const candidates = [];
+    const lightPad = isTouch ? 0.25 : 0.08;
+    myFarmState.placedLights.forEach((l, idx) => {
+        const hw = (l.type === 'groundLights' ? 0.45 : 0.55) + lightPad;
+        const maxY = l.type === 'groundLights' ? 0.75 : (l.type === 'gardenLamp' ? 2.8 : 2.2);
+        candidates.push({
+            pick: { kind: 'light', index: idx, label: '💡 조명' },
+            minX: l.pos.x - hw,
+            maxX: l.pos.x + hw,
+            minY: 0,
+            maxY,
+            minZ: l.pos.z - hw,
+            maxZ: l.pos.z + hw
+        });
+    });
+
+    const tileHalf = isTouch ? 0.85 : 0.65;
+    myFarmState.pathTiles.forEach((t, idx) => {
+        candidates.push({
+            pick: { kind: 'tile', index: idx, label: '🪨 바닥 타일' },
+            minX: t.pos.x - tileHalf,
+            maxX: t.pos.x + tileHalf,
+            minY: 0,
+            maxY: 0.28,
+            minZ: t.pos.z - tileHalf,
+            maxZ: t.pos.z + tileHalf
+        });
+    });
+
+    const decoHeights = {
+        firepit: 1.0,
+        jangdokdae: 1.2,
+        pyeongsang: 0.9,
+        puppy: 1.4,
+        christmasTree: 3.4,
+        snowman: 1.9,
+        catBowl: 0.65
+    };
+    const decoPad = isTouch ? 0.3 : 0.12;
+    for (const [id, meta] of Object.entries(MOVABLE_DECO_META)) {
+        if (!myFarmState.decorations[id]) continue;
+        const tr = getTargetTransform(id);
+        const ext = getRectHalfExtents(id, tr.rot);
+        candidates.push({
+            pick: { kind: id, label: meta.label },
+            minX: tr.pos.x - ext.hw - decoPad,
+            maxX: tr.pos.x + ext.hw + decoPad,
+            minY: 0,
+            maxY: decoHeights[id] || 1.2,
+            minZ: tr.pos.z - ext.hd - decoPad,
+            maxZ: tr.pos.z + ext.hd + decoPad
+        });
+    }
+
+    const gExt = getRectHalfExtents('garden', myFarmState.gardenRot);
+    const gardenPad = isTouch ? 0.25 : 0.1;
+    candidates.push({
+        pick: { kind: 'garden', label: '🌱 텃밭' },
+        minX: myFarmState.gardenPos.x - gExt.hw - gardenPad,
+        maxX: myFarmState.gardenPos.x + gExt.hw + gardenPad,
+        minY: 0,
+        maxY: 0.75,
+        minZ: myFarmState.gardenPos.z - gExt.hd - gardenPad,
+        maxZ: myFarmState.gardenPos.z + gExt.hd + gardenPad
+    });
+
+    const cExt = getRectHalfExtents('cabin', myFarmState.cabinRot);
+    const cabinPad = isTouch ? 0.2 : 0.08;
+    const cabinMaxY = 2.8 + ((myFarmState.tier || 1) - 1) * 0.45;
+    candidates.push({
+        pick: { kind: 'cabin', label: '🏡 농막' },
+        minX: myFarmState.cabinPos.x - cExt.hw - cabinPad,
+        maxX: myFarmState.cabinPos.x + cExt.hw + cabinPad,
+        minY: 0,
+        maxY: cabinMaxY,
+        minZ: myFarmState.cabinPos.z - cExt.hd - cabinPad,
+        maxZ: myFarmState.cabinPos.z + cExt.hd + cabinPad
+    });
+
+    let bestPick = null;
+    let bestDistSq = Infinity;
+    for (const c of candidates) {
+        assetHitBoxTemp.min.set(c.minX, c.minY, c.minZ);
+        assetHitBoxTemp.max.set(c.maxX, c.maxY, c.maxZ);
+        if (raycaster.ray.intersectBox(assetHitBoxTemp, assetHitPointTemp)) {
+            const distSq = assetHitPointTemp.distanceToSquared(camera.position);
+            if (distSq < bestDistSq) {
+                bestDistSq = distSq;
+                bestPick = c.pick;
+            }
+        }
+    }
+    if (bestPick) return bestPick;
+
+    if (raycaster.ray.intersectPlane(groundPlane, groundHitPoint)) {
+        return pickPlacementObjectAt(groundHitPoint.x, groundHitPoint.z, { isTouch });
+    }
+    return null;
 }
 
 function isPointInsideRect(px, pz, centerPos, extents, margin = 0.25) {
@@ -2347,7 +2580,7 @@ function movePlacementTargetTo(rawX, rawZ, { silent = false } = {}) {
     updatePlacementUI();
 }
 
-function enterPlacementMode(initial = false, targetKind = null) {
+function enterPlacementMode(initial = false, targetKind = null, { silentToast = false } = {}) {
     if (isVisitingNeighbor) {
         returnHome();
     }
@@ -2361,15 +2594,17 @@ function enterPlacementMode(initial = false, targetKind = null) {
     document.getElementById('action-footer').classList.add('hidden');
     document.getElementById('placement-bar').classList.remove('hidden');
     updatePlacementUI();
-    showToast(
-        placementTarget
-            ? (isTouch
-                ? '📍 1손가락 드래그·빈곳 탭으로 이동하고 2손가락으로 시점을 조절하세요!'
-                : '📍 마우스를 움직여 위치를 정하고, 클릭해 고정한 뒤 확정하세요!')
-            : (isTouch
-                ? '👆 농막·텃밭·조명 버튼을 누르거나 맵의 소품·타일을 탭해 선택하세요!'
-                : '👆 농막·텃밭·조명 버튼을 누르거나 맵의 소품·타일을 직접 클릭하세요!')
-    );
+    if (!silentToast) {
+        showToast(
+            placementTarget
+                ? (isTouch
+                    ? '📍 1손가락 드래그·빈곳 탭으로 이동하고 2손가락으로 시점을 조절하세요!'
+                    : '📍 마우스를 움직여 위치를 정하고, 클릭해 고정한 뒤 확정하세요!')
+                : (isTouch
+                    ? '👆 농막·텃밭·조명 버튼을 누르거나 맵의 소품·타일을 탭해 선택하세요!'
+                    : '👆 농막·텃밭·조명 버튼을 누르거나 맵의 소품·타일을 직접 클릭하세요!')
+        );
+    }
 }
 
 function confirmPlacement() {
