@@ -1368,6 +1368,10 @@
             transform: scale(1.04);
             background: rgba(15, 23, 42, 0.58);
         }
+        .clock-pill-btn.active {
+            background: rgba(16, 185, 129, 0.52);
+            border-color: rgba(167, 243, 208, 0.78);
+        }
 
         @media (max-width: 640px) {
             .hud-header {
@@ -1513,7 +1517,7 @@
                 <div class="glass-panel currency-card">
                     <div class="currency-item currency-gold">
                         <span>🪙</span>
-                        <span id="gold-display" class="font-game currency-val">500</span>
+                        <span id="gold-display" class="font-game currency-val">3,000</span>
                     </div>
                     <div class="divider-v"></div>
                     <div class="currency-item currency-heart" title="이웃집 품앗이로 얻는 인심 포인트">
@@ -1675,6 +1679,7 @@
             <div class="clock-actions">
                 <button id="btn-clock-format" type="button" class="clock-pill-btn">🕒 24시간제</button>
                 <button id="btn-clock-wakelock" type="button" class="clock-pill-btn">🔆 켜짐유지 ON</button>
+                <button id="btn-clock-rotate" type="button" class="clock-pill-btn">🔄 회전 OFF</button>
                 <button id="btn-exit-clock" type="button" class="clock-pill-btn">✕ 시계 끄기 (ESC)</button>
             </div>
         </div>
@@ -1694,7 +1699,7 @@
             <button id="btn-install-pwa" type="button" class="game-btn title-install-btn hidden">
                 📲 앱으로 설치하기 (PWA)
             </button>
-            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.1.11</div>
+            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.1.13</div>
         </div>
     </div>
 

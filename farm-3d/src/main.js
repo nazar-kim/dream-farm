@@ -282,7 +282,7 @@ function getFieldExpansionCostInfo(curLevel = 0) {
 const myFarmState = {
     ownerName: '나',
     farmTitle: generateRandomFarmTitle(),
-    gold: 100,
+    gold: 3000,
     hearts: 10,
     tier: 1,
     maxTier: 1,
@@ -317,7 +317,7 @@ const myFarmState = {
     },
     decorations: {
         firepit: false,
-        stringLights: false,
+        stringLights: true,
         jangdokdae: false,
         pyeongsang: false,
         puppy: false,
@@ -548,7 +548,7 @@ function applySavePayload(parsed, { resetMissing = false } = {}) {
             if (typeof fs.decorations[k] === 'boolean') {
                 myFarmState.decorations[k] = fs.decorations[k];
             } else if (resetMissing) {
-                myFarmState.decorations[k] = false;
+                myFarmState.decorations[k] = k === 'stringLights';
             }
         });
     }
@@ -897,7 +897,7 @@ function initThree() {
     initTitleScreen(Boolean(loaded && setupCompleted));
 }
 
-const APP_VERSION = PKG_VERSION || '1.1.11';
+const APP_VERSION = PKG_VERSION || '1.1.13';
 
 function initTitleScreen(hasSavedFarm) {
     isTitleScreen = true;
@@ -1801,7 +1801,7 @@ function calculateIncomePerSec(state) {
     if (state.decorations.firepit && currentTimeValue > 0.65) {
         income = Math.round(income * 1.2);
     }
-    return income;
+    return Math.max(0.5, Number((income * 0.5).toFixed(1)));
 }
 
 function formatGoldDisplay(amount) {
@@ -3582,6 +3582,19 @@ function setupUIEvents() {
             showToast('🌙 시계 모드 화면 꺼짐 방지를 껐어요');
         }
     });
+    const clockRotateBtn = document.getElementById('btn-clock-rotate');
+    if (clockRotateBtn) {
+        clockRotateBtn.addEventListener('click', () => {
+            playClickSound();
+            clockAutoRotate = !clockAutoRotate;
+            updateClockRotateButton();
+            showToast(
+                clockAutoRotate
+                    ? '🔄 시계 모드 천천히 회전이 켜졌어요'
+                    : '⏸️ 시계 모드 회전이 멈췄어요'
+            );
+        });
+    }
     document.getElementById('farm-name-card').addEventListener('click', () => {
         farmTitleTapCount += 1;
         if (farmTitleTapTimer) clearTimeout(farmTitleTapTimer);
@@ -3865,9 +3878,17 @@ function setupUIEvents() {
 ===================================================================== */
 let isClockMode = false;
 let clockUse24Hour = false;
+let clockAutoRotate = false;
 let clockWidgetPos = { x: 0.5, y: 0.25 }; // 가로 중앙(50%), 상단 25% 기본 위치
 let clockKeepAwake = true;
 let clockWakeLock = null;
+
+function updateClockRotateButton() {
+    const btn = document.getElementById('btn-clock-rotate');
+    if (!btn) return;
+    btn.classList.toggle('active', clockAutoRotate);
+    btn.textContent = clockAutoRotate ? '🔄 회전 ON' : '🔄 회전 OFF';
+}
 
 function updateClockWakeLockButton() {
     const btn = document.getElementById('btn-clock-wakelock');
@@ -4037,6 +4058,7 @@ function setClockMode(active) {
         updateClockDisplay(env.getTimeState().currentTimeValue);
         applyClockWidgetPosition();
         updateClockWakeLockButton();
+        updateClockRotateButton();
         acquireClockWakeLock();
         const wakeNote = ('wakeLock' in navigator && clockKeepAwake) ? ' · 화면 꺼짐 방지 ON' : '';
         showToast(`🕰️ 시계를 드래그해 이동 가능 · ESC로 돌아가기${wakeNote}`);
@@ -4093,20 +4115,25 @@ function animate() {
     const dt = Math.min(clock.getDelta(), 0.05);
     const elapsed = clock.getElapsedTime();
 
-    // 1. 타이틀 화면 부드러운 회전 및 키보드 방향키 횡이동 / 카메라 오비트 보간
+    // 1. 타이틀 화면 / 시계 모드(절반 속도) 부드러운 회전 및 키보드 방향키 횡이동 / 카메라 오비트 보간
     if (isTitleScreen) {
         camControl.targetTheta += dt * 0.09;
-    } else if (camControl.pressedKeys.size > 0) {
-        let rightMove = 0;
-        let forwardMove = 0;
-        if (camControl.pressedKeys.has('ArrowRight')) rightMove += 1;
-        if (camControl.pressedKeys.has('ArrowLeft')) rightMove -= 1;
-        if (camControl.pressedKeys.has('ArrowUp')) forwardMove += 1;
-        if (camControl.pressedKeys.has('ArrowDown')) forwardMove -= 1;
-        if (rightMove !== 0 || forwardMove !== 0) {
-            const len = Math.hypot(rightMove, forwardMove);
-            const panSpeed = Math.max(6, camControl.radius * 0.55) * dt;
-            panCameraByWorldAxes((rightMove / len) * panSpeed, (forwardMove / len) * panSpeed);
+    } else {
+        if (isClockMode && clockAutoRotate) {
+            camControl.targetTheta += dt * 0.045;
+        }
+        if (camControl.pressedKeys.size > 0) {
+            let rightMove = 0;
+            let forwardMove = 0;
+            if (camControl.pressedKeys.has('ArrowRight')) rightMove += 1;
+            if (camControl.pressedKeys.has('ArrowLeft')) rightMove -= 1;
+            if (camControl.pressedKeys.has('ArrowUp')) forwardMove += 1;
+            if (camControl.pressedKeys.has('ArrowDown')) forwardMove -= 1;
+            if (rightMove !== 0 || forwardMove !== 0) {
+                const len = Math.hypot(rightMove, forwardMove);
+                const panSpeed = Math.max(6, camControl.radius * 0.55) * dt;
+                panCameraByWorldAxes((rightMove / len) * panSpeed, (forwardMove / len) * panSpeed);
+            }
         }
     }
 
