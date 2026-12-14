@@ -605,6 +605,62 @@
             opacity: 0.5;
             cursor: not-allowed;
         }
+        .light-bright-btn {
+            padding: 6px 10px;
+            border-radius: 10px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: #ffffff;
+            background: #d97706;
+        }
+        .light-bright-btn.active {
+            background: #f59e0b;
+            box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.45);
+        }
+        .light-bright-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .tree-twinkle-btn {
+            padding: 6px 12px;
+            border-radius: 10px;
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: #ffffff;
+            background: #334155;
+        }
+        .tree-twinkle-btn.active {
+            background: linear-gradient(135deg, #f59e0b, #eab308);
+            box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.45);
+        }
+        .placement-brightness-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 7px 12px;
+            border-radius: 12px;
+            background: rgba(15, 23, 42, 0.14);
+        }
+        .brightness-label {
+            font-size: 0.78rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .brightness-slider {
+            flex: 1;
+            min-width: 110px;
+            accent-color: #f59e0b;
+            cursor: pointer;
+            height: 6px;
+        }
+        .brightness-value {
+            min-width: 44px;
+            text-align: right;
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: #f59e0b;
+            font-variant-numeric: tabular-nums;
+        }
         .place-btn {
             flex: 1;
             min-width: 92px;
@@ -1548,6 +1604,16 @@
             <span id="light-index-label" class="tile-index-label">조명 0 / 0</span>
             <button id="btn-light-next" type="button" class="game-btn tile-nav-btn">다음 조명 ▶</button>
             <button id="btn-light-buy-inline" type="button" class="game-btn tile-buy-btn">+ 🪙 350 바닥등 추가</button>
+            <button id="btn-light-brightness" type="button" class="game-btn light-bright-btn" title="조명 밝기 조절 (클릭: 드래그 바 · 마우스 휠 지원)">🔆 100%</button>
+        </div>
+        <div id="light-brightness-panel" class="hidden placement-brightness-row">
+            <span class="brightness-label">💡 밝기</span>
+            <input id="input-light-brightness" type="range" min="0" max="200" step="5" value="100" class="brightness-slider">
+            <span id="light-brightness-value" class="brightness-value">100%</span>
+        </div>
+        <div id="placement-tree-controls" class="hidden placement-tile-row">
+            <span class="tile-index-label">🎄 트리 조명 효과</span>
+            <button id="btn-tree-twinkle" type="button" class="game-btn tree-twinkle-btn">✨ 반짝이 모드 OFF</button>
         </div>
         <div class="placement-actions">
             <button id="btn-place-rotate" type="button" class="game-btn place-btn">↻ 90° 회전</button>
@@ -1628,7 +1694,7 @@
             <button id="btn-install-pwa" type="button" class="game-btn title-install-btn hidden">
                 📲 앱으로 설치하기 (PWA)
             </button>
-            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.1.3</div>
+            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.1.10</div>
         </div>
     </div>
 

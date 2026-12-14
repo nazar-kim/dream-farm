@@ -6,6 +6,7 @@ import {
     SEASON_VALUE_MULTIPLIER,
     createGarden
 } from './garden.js';
+import { version as PKG_VERSION } from '../package.json';
 
 const SEASONS = [
     { id: 'spring', name: '봄', icon: '🌸' },
@@ -205,6 +206,16 @@ const PLACED_LIGHT_META = {
         cost: 3200,
         incomeBonus: 9,
         maxCount: 6
+    },
+    pinpointSpot: {
+        name: '핀포인트 스팟 조명',
+        shortLabel: '🔦 핀조명',
+        icon: '🔦',
+        desc: '45° 각도로 상단을 비춰 농막 외벽과 지붕·트리를 은은하게 강조해줍니다.',
+        buff: '개당 초당 수익 +8원',
+        cost: 2400,
+        incomeBonus: 8,
+        maxCount: 6
     }
 };
 
@@ -313,7 +324,8 @@ const myFarmState = {
         christmasTree: false,
         snowman: false,
         catBowl: false
-    }
+    },
+    treeTwinkle: false
 };
 
 // 이웃집 스냅샷 목업 데이터
@@ -461,6 +473,8 @@ let selectedLightIndex = 0;
 let nextLightSeq = 1;
 let decoDrawerTab = 'props'; // 'props' | 'lights'
 let selectedGardenRow = 0; // 0 | 1 | 2
+let isLightBrightnessOpen = false;
+let showedDaytimeBrightnessHint = false;
 
 const SAVE_STORAGE_KEY = 'farm3d_save_v1';
 let setupCompleted = false;
@@ -524,6 +538,11 @@ function applySavePayload(parsed, { resetMissing = false } = {}) {
     }
     if (Number.isFinite(fs.gardenRot)) myFarmState.gardenRot = fs.gardenRot;
 
+    if (typeof fs.treeTwinkle === 'boolean') {
+        myFarmState.treeTwinkle = fs.treeTwinkle;
+    } else if (resetMissing) {
+        myFarmState.treeTwinkle = false;
+    }
     if (fs.decorations && typeof fs.decorations === 'object') {
         Object.keys(myFarmState.decorations).forEach((k) => {
             if (typeof fs.decorations[k] === 'boolean') {
@@ -589,7 +608,10 @@ function applySavePayload(parsed, { resetMissing = false } = {}) {
                 id: l.id,
                 type: l.type,
                 pos: { x: l.pos.x, z: l.pos.z },
-                rot: Number.isFinite(l.rot) ? l.rot : 0
+                rot: Number.isFinite(l.rot) ? l.rot : 0,
+                brightness: typeof l.brightness === 'number' && Number.isFinite(l.brightness)
+                    ? Math.max(0, Math.min(2, l.brightness))
+                    : 1
             }));
         myFarmState.placedLights = validLights;
         let maxLightId = 0;
@@ -621,7 +643,8 @@ function applySavePayload(parsed, { resetMissing = false } = {}) {
                     id: `light_${nextLightSeq++}`,
                     type,
                     pos,
-                    rot
+                    rot,
+                    brightness: 1
                 });
             }
         });
@@ -874,7 +897,7 @@ function initThree() {
     initTitleScreen(Boolean(loaded && setupCompleted));
 }
 
-const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.3';
+const APP_VERSION = PKG_VERSION || '1.1.10';
 
 function initTitleScreen(hasSavedFarm) {
     isTitleScreen = true;
@@ -1491,8 +1514,8 @@ function pickAssetAtScreenPoint(dom, clientX, clientY, { isTouch = false } = {})
     const candidates = [];
     const lightPad = isTouch ? 0.25 : 0.08;
     myFarmState.placedLights.forEach((l, idx) => {
-        const hw = (l.type === 'groundLights' ? 0.45 : 0.55) + lightPad;
-        const maxY = l.type === 'groundLights' ? 0.75 : (l.type === 'gardenLamp' ? 2.8 : 2.2);
+        const hw = (l.type === 'groundLights' || l.type === 'pinpointSpot' ? 0.45 : 0.55) + lightPad;
+        const maxY = l.type === 'groundLights' || l.type === 'pinpointSpot' ? 0.75 : (l.type === 'gardenLamp' ? 2.8 : 2.2);
         candidates.push({
             pick: { kind: 'light', index: idx, label: '💡 조명' },
             minX: l.pos.x - hw,
@@ -2266,7 +2289,9 @@ function buyPlacedLight(type, { enterPlacement = true } = {}) {
 
     myFarmState.gold -= meta.cost;
 
-    let spawnPos = { x: -0.75, z: 3.5 };
+    const anchorX = type === 'pinpointSpot' ? myFarmState.cabinPos.x : 0;
+    const anchorZ = type === 'pinpointSpot' ? myFarmState.cabinPos.z + 2.7 : 3.5;
+    let spawnPos = clampTilePosition({ x: anchorX, z: anchorZ });
     const lightSearchBound = getYardBoundLimit() - 1.5;
     const candidates = [];
     for (let z = lightSearchBound + 1.25; z >= -lightSearchBound; z -= 0.75) {
@@ -2274,7 +2299,7 @@ function buyPlacedLight(type, { enterPlacement = true } = {}) {
             candidates.push({ x, z });
         }
     }
-    candidates.sort((a, b) => (Math.abs(a.x) + Math.abs(a.z - 3.5)) - (Math.abs(b.x) + Math.abs(b.z - 3.5)));
+    candidates.sort((a, b) => (Math.abs(a.x - anchorX) + Math.abs(a.z - anchorZ)) - (Math.abs(b.x - anchorX) + Math.abs(b.z - anchorZ)));
     for (const c of candidates) {
         const clamped = clampTilePosition(c);
         const overlapsLight = myFarmState.placedLights.some(
@@ -2289,7 +2314,7 @@ function buyPlacedLight(type, { enterPlacement = true } = {}) {
         }
     }
 
-    const newLight = { id: `light_${nextLightSeq++}`, type, pos: spawnPos, rot: 0 };
+    const newLight = { id: `light_${nextLightSeq++}`, type, pos: spawnPos, rot: 0, brightness: 1 };
     myFarmState.placedLights.push(newLight);
     selectedLightIndex = myFarmState.placedLights.length - 1;
 
@@ -2447,7 +2472,10 @@ function updatePlacementUI() {
     statusEl.classList.toggle('invalid', !check.valid);
 
     const rotateBtn = document.getElementById('btn-place-rotate');
-    if (rotateBtn) rotateBtn.disabled = !placementTarget;
+    if (rotateBtn) {
+        rotateBtn.disabled = !placementTarget;
+        rotateBtn.textContent = placementTarget === 'light' ? '↻ 45° 회전' : '↻ 90° 회전';
+    }
 
     document.getElementById('btn-place-cabin').classList.toggle('active', placementTarget === 'cabin');
     document.getElementById('btn-place-garden').classList.toggle('active', placementTarget === 'garden');
@@ -2482,6 +2510,21 @@ function updatePlacementUI() {
         buyLightInlineBtn.textContent = atMaxLights
             ? `${curMeta.shortLabel} 최대`
             : `+ 🪙 ${curMeta.cost.toLocaleString()} ${curMeta.shortLabel} 추가`;
+    }
+    if (placementTarget !== 'light') {
+        isLightBrightnessOpen = false;
+    }
+    syncLightBrightnessUI();
+
+    const treeControls = document.getElementById('placement-tree-controls');
+    if (treeControls) {
+        treeControls.classList.toggle('hidden', placementTarget !== 'christmasTree');
+        const twinkleBtn = document.getElementById('btn-tree-twinkle');
+        if (twinkleBtn) {
+            const isTwinkle = Boolean(myFarmState.treeTwinkle);
+            twinkleBtn.classList.toggle('active', isTwinkle);
+            twinkleBtn.textContent = isTwinkle ? '✨ 반짝이 모드 ON' : '✨ 반짝이 모드 OFF';
+        }
     }
 
     const confirmBtn = document.getElementById('btn-confirm-placement');
@@ -2607,6 +2650,62 @@ function enterPlacementMode(initial = false, targetKind = null, { silentToast = 
     }
 }
 
+function getLightBrightnessPct(lightItem) {
+    const val = lightItem && typeof lightItem.brightness === 'number' && Number.isFinite(lightItem.brightness)
+        ? lightItem.brightness
+        : 1;
+    return Math.max(0, Math.min(200, Math.round(val * 100)));
+}
+
+function syncLightBrightnessUI() {
+    const curLight = getSelectedLight();
+    const hasLight = Boolean(curLight) && placementTarget === 'light';
+    const pct = hasLight ? getLightBrightnessPct(curLight) : 100;
+
+    const brightBtn = document.getElementById('btn-light-brightness');
+    if (brightBtn) {
+        brightBtn.disabled = !hasLight;
+        brightBtn.classList.toggle('active', hasLight && isLightBrightnessOpen);
+        brightBtn.textContent = hasLight ? `🔆 ${pct}%` : '🔆 밝기';
+    }
+
+    const panel = document.getElementById('light-brightness-panel');
+    if (panel) {
+        panel.classList.toggle('hidden', !(hasLight && isLightBrightnessOpen));
+    }
+
+    const slider = document.getElementById('input-light-brightness');
+    if (slider && hasLight) {
+        slider.value = String(pct);
+    }
+
+    const valEl = document.getElementById('light-brightness-value');
+    if (valEl) {
+        valEl.textContent = `${pct}%`;
+    }
+}
+
+function applySelectedLightBrightness(pct, { save = false } = {}) {
+    const lightItem = getSelectedLight();
+    if (!lightItem) return;
+    const clampedPct = Math.max(0, Math.min(200, Math.round(pct)));
+    lightItem.brightness = clampedPct / 100;
+
+    garden.setPlacedLightBrightness(lightItem.id, lightItem.brightness);
+    const { currentTimeValue } = env.getTimeState();
+    const lf = Math.min(1, Math.max(0, (currentTimeValue - 0.32) / 0.45));
+    garden.updateLighting(lf);
+
+    syncLightBrightnessUI();
+    if (lf < 0.1 && !showedDaytimeBrightnessHint) {
+        showedDaytimeBrightnessHint = true;
+        showToast('💡 낮에는 조명이 꺼져 있어요. 상단 🌙 밤으로 전환하면 밝기 변화를 바로 볼 수 있어요!');
+    }
+    if (save) {
+        saveGameData();
+    }
+}
+
 function confirmPlacement() {
     const check = isPlacementValid();
     if (!check.valid) {
@@ -2615,6 +2714,8 @@ function confirmPlacement() {
     }
 
     isFollowingCursor = false;
+    isLightBrightnessOpen = false;
+    showedDaytimeBrightnessHint = false;
     placementTarget = null;
     playBuildSound();
     garden.setPlacementGuide({ visible: false });
@@ -3535,7 +3636,10 @@ function setupUIEvents() {
     document.getElementById('btn-harvest-all').addEventListener('click', harvestAllCrops);
     document.getElementById('btn-open-garden').addEventListener('click', () => openDrawer('garden'));
     document.getElementById('btn-open-upgrade').addEventListener('click', () => openDrawer('upgrade'));
-    document.getElementById('btn-open-custom').addEventListener('click', () => openDrawer('custom'));
+    document.getElementById('btn-open-custom').addEventListener('click', () => {
+        playClickSound();
+        enterPlacementMode(false, null);
+    });
     document.getElementById('btn-open-deco').addEventListener('click', () => openDrawer('deco'));
     document.getElementById('btn-open-neighbor').addEventListener('click', () => openDrawer('neighbor'));
 
@@ -3594,6 +3698,68 @@ function setupUIEvents() {
         const type = curLight ? curLight.type : 'groundLights';
         buyPlacedLight(type, { enterPlacement: true });
     });
+
+    const handleLightBrightnessWheel = (e) => {
+        const curLight = getSelectedLight();
+        if (!curLight || placementTarget !== 'light') return;
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.shiftKey ? 5 : 10;
+        const delta = e.deltaY < 0 ? step : -step;
+        applySelectedLightBrightness(getLightBrightnessPct(curLight) + delta, { save: true });
+    };
+
+    const lightBrightBtn = document.getElementById('btn-light-brightness');
+    if (lightBrightBtn) {
+        lightBrightBtn.addEventListener('click', () => {
+            if (!getSelectedLight()) {
+                showToast('먼저 조명을 추가하거나 선택해주세요!');
+                return;
+            }
+            playClickSound();
+            isLightBrightnessOpen = !isLightBrightnessOpen;
+            syncLightBrightnessUI();
+        });
+        lightBrightBtn.addEventListener('wheel', handleLightBrightnessWheel, { passive: false });
+    }
+
+    const lightBrightPanel = document.getElementById('light-brightness-panel');
+    if (lightBrightPanel) {
+        lightBrightPanel.addEventListener('wheel', handleLightBrightnessWheel, { passive: false });
+    }
+
+    const lightBrightSlider = document.getElementById('input-light-brightness');
+    if (lightBrightSlider) {
+        lightBrightSlider.addEventListener('input', (e) => {
+            applySelectedLightBrightness(Number(e.target.value), { save: false });
+        });
+        lightBrightSlider.addEventListener('change', () => {
+            saveGameData();
+        });
+    }
+
+    const treeTwinkleBtn = document.getElementById('btn-tree-twinkle');
+    if (treeTwinkleBtn) {
+        treeTwinkleBtn.addEventListener('click', () => {
+            myFarmState.treeTwinkle = !myFarmState.treeTwinkle;
+            garden.setTreeTwinkle(myFarmState.treeTwinkle);
+            const { currentTimeValue } = env.getTimeState();
+            const lf = Math.min(1, Math.max(0, (currentTimeValue - 0.32) / 0.45));
+            garden.updateLighting(lf);
+            if (myFarmState.treeTwinkle) {
+                playBuildSound();
+            } else {
+                playClickSound();
+            }
+            updatePlacementUI();
+            saveGameData();
+            showToast(
+                myFarmState.treeTwinkle
+                    ? '🎄✨ 트리 반짝이 모드가 켜졌어요!'
+                    : '🎄 트리 반짝이 모드가 꺼졌어요.'
+            );
+        });
+    }
     document.getElementById('btn-place-rotate').addEventListener('click', () => {
         if (!placementTarget) {
             showToast('먼저 회전할 대상을 선택해주세요!');

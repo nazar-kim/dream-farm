@@ -182,6 +182,25 @@ function createSoftGlowTexture() {
     return tex;
 }
 
+function createSpotBeamTexture() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+        const grad = ctx.createLinearGradient(0, 0, 0, 128);
+        grad.addColorStop(0, 'rgba(255, 220, 150, 0)');
+        grad.addColorStop(0.45, 'rgba(255, 224, 162, 0.05)');
+        grad.addColorStop(0.82, 'rgba(255, 230, 178, 0.14)');
+        grad.addColorStop(1, 'rgba(255, 238, 198, 0.28)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 64, 128);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+}
+
 /**
  * 농막 배치, 3x3 텃밭 그리드, 마당 꾸미기 5종, 창문 발광 및 PointLight 시스템을 생성합니다.
  * @param {THREE.Group} worldGroup 월드 루트 그룹
@@ -229,8 +248,14 @@ export function createGarden(worldGroup) {
     let stringLightStrands = [];
     let extraLights = [];
     let groundGlowMats = [];
+    let placedLightControls = [];
     let treeBulbMaterials = [];
     let treeStarMesh = null;
+    let treeStarMaterial = null;
+    let treePointLight = null;
+    let treeGlowMaterial = null;
+    let treeSparkles = [];
+    let treeTwinkleEnabled = false;
     let hutBase = null;
     let gardenRoot = null;
     let decoRoots = {};
@@ -245,9 +270,11 @@ export function createGarden(worldGroup) {
     const sharedTileGeo = new THREE.CylinderGeometry(0.45, 0.52, 0.12, 6);
     const sharedTileMat = createLowPolyMaterial(0xd6d3cd);
     const softGlowTex = createSoftGlowTexture();
+    const spotBeamTex = createSpotBeamTexture();
     sharedTileGeo.userData.sharedResource = true;
     sharedTileMat.userData.sharedResource = true;
     softGlowTex.userData.sharedResource = true;
+    spotBeamTex.userData.sharedResource = true;
 
     const cropPlots = [];
     const splashParticles = [];
@@ -726,7 +753,7 @@ export function createGarden(worldGroup) {
                 roughness: 0.25,
                 metalness: 0.45
             });
-            bulbMaterials.push(starMat);
+            treeStarMaterial = starMat;
             const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), starMat);
             star.position.y = 3.12;
             star.scale.set(1.0, 1.25, 0.65);
@@ -749,10 +776,33 @@ export function createGarden(worldGroup) {
                     emissiveIntensity: 0,
                     roughness: 0.25
                 });
-                treeBulbMaterials.push({ mat: bMat, phase: i * 0.72 });
                 const bulb = new THREE.Mesh(bulbGeom, bMat);
                 bulb.position.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius);
+                treeBulbMaterials.push({ mat: bMat, mesh: bulb, phase: i * 0.72 });
                 treeGroup.add(bulb);
+            }
+
+            // 반짝이 모드 전용 스파클 입자 (10개)
+            const sparkleGeom = new THREE.OctahedronGeometry(0.048, 0);
+            const sparkleColors = [0xfffbeb, 0xfde047, 0xfda4af, 0xbae6fd];
+            for (let s = 0; s < 10; s++) {
+                const u = s / 9;
+                const baseY = 0.95 + u * 2.1;
+                const radius = 1.08 * (1 - u * 0.62) + 0.1;
+                const angle = s * 1.95;
+                const sColor = sparkleColors[s % sparkleColors.length];
+                const spMat = new THREE.MeshBasicMaterial({
+                    color: sColor,
+                    transparent: true,
+                    opacity: 0,
+                    depthWrite: false,
+                    blending: THREE.AdditiveBlending
+                });
+                const sp = new THREE.Mesh(sparkleGeom, spMat);
+                sp.position.set(Math.cos(angle) * radius, baseY, Math.sin(angle) * radius);
+                sp.visible = false;
+                treeSparkles.push({ mesh: sp, mat: spMat, baseY, phase: s * 0.91 });
+                treeGroup.add(sp);
             }
 
             // 트리 아래 선물 상자 3개
@@ -784,7 +834,7 @@ export function createGarden(worldGroup) {
                 depthWrite: false,
                 blending: THREE.AdditiveBlending
             });
-            groundGlowMats.push(treeGlowMat);
+            treeGlowMaterial = treeGlowMat;
             const treeGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), treeGlowMat);
             treeGlow.rotation.x = -Math.PI / 2;
             treeGlow.position.y = 0.03;
@@ -792,7 +842,7 @@ export function createGarden(worldGroup) {
 
             const treePoint = new THREE.PointLight(0xffd87a, 0, 11, 1.5);
             treePoint.position.set(0, 1.9, 0);
-            extraLights.push({ light: treePoint, maxIntensity: 3.4 });
+            treePointLight = treePoint;
             treeGroup.add(treePoint);
 
             decoGroup.add(treeGroup);
@@ -1039,18 +1089,187 @@ export function createGarden(worldGroup) {
         );
     }
 
+    function resolveCatObstacleOverlap(pos, maxPush = 0.25) {
+        const lim = Math.max(2.5, catFieldBounds.yardBound - 0.35);
+        for (const b of catObstacleBoxes) {
+            if (Math.abs(pos.x - b.x) < b.hw && Math.abs(pos.z - b.z) < b.hd) {
+                const margin = 0.08;
+                const candidates = [
+                    { x: b.x - b.hw - margin, z: pos.z },
+                    { x: b.x + b.hw + margin, z: pos.z },
+                    { x: pos.x, z: b.z - b.hd - margin },
+                    { x: pos.x, z: b.z + b.hd + margin }
+                ]
+                    .map((c) => ({
+                        x: Math.max(-lim, Math.min(lim, c.x)),
+                        z: Math.max(-lim, Math.min(lim, c.z)),
+                        d: Math.hypot(c.x - pos.x, c.z - pos.z)
+                    }))
+                    .sort((a, c) => a.d - c.d);
+
+                const best = candidates.find((c) => !isPointBlockedForCat(c.x, c.z)) || candidates[0];
+                const dx = best.x - pos.x;
+                const dz = best.z - pos.z;
+                const d = Math.hypot(dx, dz);
+                if (d > 1e-4) {
+                    const step = Math.min(d, maxPush);
+                    pos.x += (dx / d) * step;
+                    pos.z += (dz / d) * step;
+                }
+            }
+        }
+    }
+
+    function hasClearCatLine(ax, az, bx, bz) {
+        const dist = Math.hypot(bx - ax, bz - az);
+        const steps = Math.max(2, Math.ceil(dist / 0.35));
+        for (let i = 1; i < steps; i++) {
+            const t = i / steps;
+            if (isPointBlockedForCat(ax + (bx - ax) * t, az + (bz - az) * t)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function findCatPath(startX, startZ, goalX, goalZ) {
+        if (hasClearCatLine(startX, startZ, goalX, goalZ) && !isPointBlockedForCat(goalX, goalZ)) {
+            return [{ x: goalX, z: goalZ }];
+        }
+
+        const lim = Math.max(2.5, catFieldBounds.yardBound - 0.45);
+        const cell = 0.75;
+        const halfN = Math.max(3, Math.floor(lim / cell));
+        const size = halfN * 2 + 1;
+        const toIdx = (v) => Math.max(0, Math.min(size - 1, Math.round(v / cell) + halfN));
+        const toCoord = (idx) => (idx - halfN) * cell;
+        const isCellFree = (ix, iz) => {
+            if (ix < 0 || iz < 0 || ix >= size || iz >= size) return false;
+            return !isPointBlockedForCat(toCoord(ix), toCoord(iz));
+        };
+
+        const findNearestFreeCell = (rawIx, rawIz) => {
+            if (isCellFree(rawIx, rawIz)) return [rawIx, rawIz];
+            for (let r = 1; r <= 4; r++) {
+                let best = null;
+                let bestD = Infinity;
+                for (let dz = -r; dz <= r; dz++) {
+                    for (let dx = -r; dx <= r; dx++) {
+                        const nx = rawIx + dx;
+                        const nz = rawIz + dz;
+                        if (isCellFree(nx, nz)) {
+                            const d = dx * dx + dz * dz;
+                            if (d < bestD) {
+                                bestD = d;
+                                best = [nx, nz];
+                            }
+                        }
+                    }
+                }
+                if (best) return best;
+            }
+            return null;
+        };
+
+        const sCell = findNearestFreeCell(toIdx(startX), toIdx(startZ));
+        const gCell = findNearestFreeCell(toIdx(goalX), toIdx(goalZ));
+        if (!sCell || !gCell) return [{ x: goalX, z: goalZ }];
+
+        const startKey = sCell[1] * size + sCell[0];
+        const goalKey = gCell[1] * size + gCell[0];
+        const visited = new Uint8Array(size * size);
+        const parent = new Int32Array(size * size).fill(-1);
+        const queue = [startKey];
+        visited[startKey] = 1;
+
+        const dirs = [
+            [1, 0], [-1, 0], [0, 1], [0, -1],
+            [1, 1], [1, -1], [-1, 1], [-1, -1]
+        ];
+        let found = false;
+        let head = 0;
+        while (head < queue.length) {
+            const cur = queue[head++];
+            if (cur === goalKey) {
+                found = true;
+                break;
+            }
+            const cx = cur % size;
+            const cz = Math.floor(cur / size);
+            for (const [dx, dz] of dirs) {
+                const nx = cx + dx;
+                const nz = cz + dz;
+                if (!isCellFree(nx, nz)) continue;
+                if (dx !== 0 && dz !== 0) {
+                    if (!isCellFree(cx + dx, cz) || !isCellFree(cx, cz + dz)) continue;
+                }
+                const nKey = nz * size + nx;
+                if (visited[nKey]) continue;
+                visited[nKey] = 1;
+                parent[nKey] = cur;
+                queue.push(nKey);
+            }
+        }
+
+        if (!found) return [{ x: goalX, z: goalZ }];
+
+        const rawPts = [];
+        let trace = goalKey;
+        while (trace !== -1 && trace !== startKey) {
+            const tx = toCoord(trace % size);
+            const tz = toCoord(Math.floor(trace / size));
+            rawPts.push({ x: tx, z: tz });
+            trace = parent[trace];
+        }
+        rawPts.reverse();
+        if (!isPointBlockedForCat(goalX, goalZ)) {
+            rawPts.push({ x: goalX, z: goalZ });
+        }
+
+        if (rawPts.length <= 1) return rawPts.length ? rawPts : [{ x: goalX, z: goalZ }];
+
+        // 시야가 트인 불필요한 중간 웨이포인트 축소
+        const smoothed = [];
+        let anchorX = startX;
+        let anchorZ = startZ;
+        let i = 0;
+        while (i < rawPts.length) {
+            let furthest = i;
+            for (let j = rawPts.length - 1; j > i; j--) {
+                if (hasClearCatLine(anchorX, anchorZ, rawPts[j].x, rawPts[j].z)) {
+                    furthest = j;
+                    break;
+                }
+            }
+            const nextPt = rawPts[furthest];
+            smoothed.push(nextPt);
+            anchorX = nextPt.x;
+            anchorZ = nextPt.z;
+            i = furthest + 1;
+        }
+        return smoothed.length ? smoothed : [{ x: goalX, z: goalZ }];
+    }
+
+    function assignCatRoute(goalPos, usePath = true) {
+        if (!catAI || !goalPos) return;
+        const pos = roamingCatRoot ? roamingCatRoot.position : { x: 0.3, z: catFieldBounds.gateZ - 1.0 };
+        const pts = usePath ? findCatPath(pos.x, pos.z, goalPos.x, goalPos.z) : [{ x: goalPos.x, z: goalPos.z }];
+        catAI.finalTarget = { x: goalPos.x, z: goalPos.z };
+        catAI.waypoints = pts;
+        catAI.target = pts[0];
+        catAI.legTimeout = 0;
+        catAI.stuckTimer = 0;
+        catAI.flippedOnStuck = false;
+    }
+
     function pickCatRoamTarget() {
         const lim = Math.max(2.5, catFieldBounds.yardBound - 0.85);
-        const curX = roamingCatRoot ? roamingCatRoot.position.x : 0;
-        const curZ = roamingCatRoot ? roamingCatRoot.position.z : 0;
-        for (let attempt = 0; attempt < 22; attempt++) {
+        for (let attempt = 0; attempt < 24; attempt++) {
             const tx = (Math.random() * 2 - 1) * lim;
             const tz = (Math.random() * 2 - 1) * lim;
-            if (isPointBlockedForCat(tx, tz)) continue;
-            const midX = (curX + tx) * 0.5;
-            const midZ = (curZ + tz) * 0.5;
-            if (isPointBlockedForCat(midX, midZ)) continue;
-            return { x: tx, z: tz };
+            if (!isPointBlockedForCat(tx, tz)) {
+                return { x: tx, z: tz };
+            }
         }
         return { x: 0.3, z: Math.min(lim, catFieldBounds.gateZ - 1.6) };
     }
@@ -1061,7 +1280,13 @@ export function createGarden(worldGroup) {
             { dx: 0.62, dz: 0.32 },
             { dx: -0.62, dz: 0.32 },
             { dx: 0, dz: 0.68 },
-            { dx: 0, dz: -0.68 }
+            { dx: 0, dz: -0.68 },
+            { dx: 0.62, dz: -0.32 },
+            { dx: -0.62, dz: -0.32 },
+            { dx: 0.85, dz: 0 },
+            { dx: -0.85, dz: 0 },
+            { dx: 0, dz: 0.9 },
+            { dx: 0, dz: -0.9 }
         ];
         for (const o of offsets) {
             const px = Math.max(-lim, Math.min(lim, catBowlWorldPos.x + o.dx));
@@ -1113,9 +1338,15 @@ export function createGarden(worldGroup) {
         catAI = {
             state: 'enter_gate', // enter_gate | to_bowl | eating | roam_walk | roam_idle | leave_gate | leave_out | away
             target: { x: 0.3, z: catFieldBounds.gateZ - 1.0 },
+            finalTarget: { x: 0.3, z: catFieldBounds.gateZ - 1.0 },
+            waypoints: [{ x: 0.3, z: catFieldBounds.gateZ - 1.0 }],
             timer: 0,
             stayTimer: 26 + Math.random() * 12, // 마당에 머무는 시간(초) 경과 시 대문 밖으로 퇴장
             legTimeout: 0,
+            stuckTimer: 0,
+            flippedOnStuck: false,
+            kittenStuckTimer: 0,
+            mamaTrail: [{ x: spawnX, z: catFieldBounds.gateZ - 0.6 }],
             mamaExited: false,
             exitWaitTimer: 0,
             steerSign: Math.random() < 0.5 ? 1 : -1,
@@ -1147,6 +1378,10 @@ export function createGarden(worldGroup) {
     }
 
     function stepCatToward(pos, targetX, targetZ, speed, safeDt, steerSign = 1, avoidObstacles = true) {
+        if (avoidObstacles) {
+            resolveCatObstacleOverlap(pos, Math.max(0.12, speed * safeDt * 1.8));
+        }
+
         const dx = targetX - pos.x;
         const dz = targetZ - pos.z;
         const dist = Math.hypot(dx, dz);
@@ -1158,14 +1393,25 @@ export function createGarden(worldGroup) {
         let moveX = ux * step;
         let moveZ = uz * step;
 
-        if (avoidObstacles && isPointBlockedForCat(pos.x + moveX, pos.z + moveZ)) {
+        const yardLim = Math.max(2.5, catFieldBounds.yardBound - 0.35);
+        const isStepBlocked = (nx, nz) => {
+            if (Math.abs(nx) > yardLim || nz < -yardLim || nz > yardLim) return true;
+            return isPointBlockedForCat(nx, nz);
+        };
+
+        const look = Math.min(dist, Math.max(step, 0.24));
+        if (avoidObstacles && (isStepBlocked(pos.x + moveX, pos.z + moveZ) || isStepBlocked(pos.x + ux * look, pos.z + uz * look))) {
             const tryAngles = [
-                steerSign * 0.78,
-                -steerSign * 0.78,
-                steerSign * 1.35,
-                -steerSign * 1.35,
-                steerSign * 1.9,
-                -steerSign * 1.9
+                steerSign * 0.55,
+                -steerSign * 0.55,
+                steerSign * 1.05,
+                -steerSign * 1.05,
+                steerSign * 1.55,
+                -steerSign * 1.55,
+                steerSign * 2.1,
+                -steerSign * 2.1,
+                steerSign * 2.65,
+                -steerSign * 2.65
             ];
             let found = false;
             for (const ang of tryAngles) {
@@ -1173,23 +1419,37 @@ export function createGarden(worldGroup) {
                 const sa = Math.sin(ang);
                 const ax = ux * ca - uz * sa;
                 const az = ux * sa + uz * ca;
-                const candX = pos.x + ax * step;
-                const candZ = pos.z + az * step;
-                if (!isPointBlockedForCat(candX, candZ)) {
+                if (!isStepBlocked(pos.x + ax * step, pos.z + az * step) && !isStepBlocked(pos.x + ax * look, pos.z + az * look)) {
                     moveX = ax * step;
                     moveZ = az * step;
                     found = true;
                     break;
                 }
             }
+            // 축별 벽 슬라이딩 폴백 (X 또는 Z 한 방향만 허용될 때 미끄러져 통과)
             if (!found) {
-                moveX *= 0.35;
-                moveZ *= 0.35;
+                if (Math.abs(ux) > 0.15 && !isStepBlocked(pos.x + Math.sign(ux) * step, pos.z)) {
+                    moveX = Math.sign(ux) * step;
+                    moveZ = 0;
+                    found = true;
+                } else if (Math.abs(uz) > 0.15 && !isStepBlocked(pos.x, pos.z + Math.sign(uz) * step)) {
+                    moveX = 0;
+                    moveZ = Math.sign(uz) * step;
+                    found = true;
+                }
+            }
+            if (!found) {
+                moveX = 0;
+                moveZ = 0;
             }
         }
 
         pos.x += moveX;
         pos.z += moveZ;
+        if (avoidObstacles) {
+            pos.x = Math.max(-yardLim, Math.min(yardLim, pos.x));
+            pos.z = Math.max(-yardLim, Math.min(yardLim, pos.z));
+        }
         return { movedX: moveX, movedZ: moveZ };
     }
 
@@ -1264,18 +1524,21 @@ export function createGarden(worldGroup) {
                 if (roamingCatRoot) roamingCatRoot.visible = true;
                 catAI.mamaExited = false;
                 catAI.exitWaitTimer = 0;
-                catAI.legTimeout = 0;
                 catAI.state = 'to_bowl';
-                catAI.target = getBowlStandPos();
+                assignCatRoute(getBowlStandPos(), true);
                 catAI.stayTimer = Math.max(catAI.stayTimer, 18);
+            } else if (roamingCatRoot && (catAI.state === 'to_bowl' || catAI.state === 'roam_walk')) {
+                resolveCatObstacleOverlap(roamingCatRoot.position, 0.8);
+                if (catAI.finalTarget) {
+                    assignCatRoute(catAI.finalTarget, true);
+                }
             }
         } else if (catAI) {
             if (catAI.state === 'away') {
                 destroyRoamingCat();
             } else if (roamingCatRoot && catAI.state !== 'leave_gate' && catAI.state !== 'leave_out') {
-                catAI.legTimeout = 0;
                 catAI.state = 'leave_gate';
-                catAI.target = { x: 0.3, z: catFieldBounds.gateZ - 0.9 };
+                assignCatRoute({ x: 0.3, z: catFieldBounds.gateZ - 0.9 }, true);
             }
         }
     }
@@ -1287,14 +1550,28 @@ export function createGarden(worldGroup) {
     function buildPlacedLights(placedLights = []) {
         clearGroup(lightGroup);
         lightMeshes = {};
+        placedLightControls = [];
         const MAX_EXTRA_POINT_LIGHTS = 6;
+        const MAX_SPOT_LIGHTS = 4;
         let usedPointLights = 0;
+        let usedSpotLights = 0;
 
         (placedLights || []).forEach((item) => {
             if (!item || !item.pos) return;
             const group = new THREE.Group();
             group.position.set(item.pos.x, 0, item.pos.z);
             group.rotation.y = item.rot || 0;
+            const brightness = typeof item.brightness === 'number' && Number.isFinite(item.brightness)
+                ? Math.max(0, Math.min(2, item.brightness))
+                : 1;
+            let bulbMatRef = null;
+            let bulbScaleRef = 1.0;
+            let glowMatRef = null;
+            let glowScaleRef = 0.78;
+            let beamMatRef = null;
+            let pointLightRef = null;
+            let spotLightRef = null;
+            let maxIntensityRef = 0;
 
             if (item.type === 'groundLights') {
                 // 레퍼런스 이미지 스타일: 아담한 1구 모던 원통형 볼라드 정원등
@@ -1306,7 +1583,7 @@ export function createGarden(worldGroup) {
                     emissiveIntensity: 0,
                     roughness: 0.2
                 });
-                bulbMaterials.push(diffuserMat);
+                bulbMatRef = diffuserMat;
 
                 const body = enableShadows(new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.09, 0.30, 14), bodyMat));
                 body.position.y = 0.15;
@@ -1322,7 +1599,9 @@ export function createGarden(worldGroup) {
                     depthWrite: false,
                     blending: THREE.AdditiveBlending
                 });
-                groundGlowMats.push(glowMat);
+                glowMatRef = glowMat;
+                glowScaleRef = 0.39;
+                bulbScaleRef = 0.5;
                 const glow = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 1.75), glowMat);
                 glow.rotation.x = -Math.PI / 2;
                 glow.position.y = 0.025;
@@ -1333,7 +1612,8 @@ export function createGarden(worldGroup) {
                     const pt = new THREE.PointLight(0xffe6b3, 0, 5.5, 1.8);
                     pt.position.y = 0.45;
                     group.add(pt);
-                    extraLights.push({ light: pt, maxIntensity: 1.65 });
+                    pointLightRef = pt;
+                    maxIntensityRef = 0.82;
                     usedPointLights += 1;
                 }
             } else if (item.type === 'gardenLamp') {
@@ -1351,7 +1631,7 @@ export function createGarden(worldGroup) {
                     emissiveIntensity: 0,
                     roughness: 0.25
                 });
-                bulbMaterials.push(glassMat);
+                bulbMatRef = glassMat;
 
                 const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.36, 6), glassMat);
                 glass.position.y = 2.64;
@@ -1365,7 +1645,9 @@ export function createGarden(worldGroup) {
                     depthWrite: false,
                     blending: THREE.AdditiveBlending
                 });
-                groundGlowMats.push(glowMat);
+                glowMatRef = glowMat;
+                glowScaleRef = 0.95;
+                bulbScaleRef = 1.35;
                 const glow = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), glowMat);
                 glow.rotation.x = -Math.PI / 2;
                 glow.position.y = 0.025;
@@ -1373,10 +1655,11 @@ export function createGarden(worldGroup) {
                 group.add(base, pole, collar, glass, cap, glow);
 
                 if (usedPointLights < MAX_EXTRA_POINT_LIGHTS) {
-                    const lampLight = new THREE.PointLight(0xffcb70, 0, 12, 1.5);
+                    const lampLight = new THREE.PointLight(0xffcb70, 0, 14, 1.45);
                     lampLight.position.set(0, 2.5, 0);
                     group.add(lampLight);
-                    extraLights.push({ light: lampLight, maxIntensity: 3.2 });
+                    pointLightRef = lampLight;
+                    maxIntensityRef = 4.8;
                     usedPointLights += 1;
                 }
             } else if (item.type === 'campfireLantern') {
@@ -1398,7 +1681,7 @@ export function createGarden(worldGroup) {
                     emissiveIntensity: 0,
                     roughness: 0.25
                 });
-                bulbMaterials.push(lanternGlowMat);
+                bulbMatRef = lanternGlowMat;
 
                 const lTop = enableShadows(new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.1, 8), brassMat));
                 lTop.position.set(0.32, 1.68, 0);
@@ -1414,7 +1697,7 @@ export function createGarden(worldGroup) {
                     depthWrite: false,
                     blending: THREE.AdditiveBlending
                 });
-                groundGlowMats.push(glowMat);
+                glowMatRef = glowMat;
                 const glow = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 2.1), glowMat);
                 glow.rotation.x = -Math.PI / 2;
                 glow.position.set(0.2, 0.025, 0);
@@ -1425,11 +1708,94 @@ export function createGarden(worldGroup) {
                     const lanternLight = new THREE.PointLight(0xffa94d, 0, 9.5, 1.6);
                     lanternLight.position.set(0.32, 1.55, 0);
                     group.add(lanternLight);
-                    extraLights.push({ light: lanternLight, maxIntensity: 2.6 });
+                    pointLightRef = lanternLight;
+                    maxIntensityRef = 2.6;
                     usedPointLights += 1;
+                }
+            } else if (item.type === 'pinpointSpot') {
+                // 45도 상단을 비춰 농막 외벽·지붕을 강조하는 조경 핀포인트 스팟 조명 (-Z 전방 45° 상향)
+                const bodyMat = createLowPolyMaterial(0x1f2937, { roughness: 0.45, metalness: 0.35, flatShading: false });
+                const hoodMat = createLowPolyMaterial(0x111827, { roughness: 0.4, metalness: 0.4, flatShading: false });
+                const bronzeMat = createLowPolyMaterial(0x92400e, { roughness: 0.35, metalness: 0.5, flatShading: false });
+
+                const base = enableShadows(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.05, 12), bodyMat));
+                base.position.y = 0.025;
+                const stem = enableShadows(new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.14, 10), bodyMat));
+                stem.position.y = 0.11;
+                const yoke = enableShadows(new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 0.045), bodyMat));
+                yoke.position.y = 0.19;
+
+                const headPivot = new THREE.Group();
+                headPivot.position.set(0, 0.22, 0);
+                headPivot.rotation.x = -Math.PI / 4; // -Z 전방 45도 위쪽 방향
+
+                const barrel = enableShadows(new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.07, 0.24, 14), hoodMat));
+                const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.091, 0.091, 0.024, 14), bronzeMat);
+                bezel.position.y = 0.112;
+
+                const lensMat = new THREE.MeshStandardMaterial({
+                    color: 0xfef3c7,
+                    emissive: 0xffd78c,
+                    emissiveIntensity: 0,
+                    roughness: 0.28
+                });
+                bulbMatRef = lensMat;
+
+                const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.078, 0.016, 14), lensMat);
+                lens.position.y = 0.12;
+
+                const beamMat = new THREE.MeshBasicMaterial({
+                    map: spotBeamTex,
+                    transparent: true,
+                    opacity: 0,
+                    depthWrite: false,
+                    blending: THREE.AdditiveBlending,
+                    side: THREE.DoubleSide
+                });
+                beamMatRef = beamMat;
+                const beamCone = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.08, 2.2, 16, 1, true), beamMat);
+                beamCone.position.y = 1.225;
+
+                headPivot.add(barrel, bezel, lens, beamCone);
+
+                const splashMat = new THREE.MeshBasicMaterial({
+                    map: softGlowTex,
+                    transparent: true,
+                    opacity: 0,
+                    depthWrite: false,
+                    blending: THREE.AdditiveBlending
+                });
+                glowMatRef = splashMat;
+                glowScaleRef = 0.28;
+                const splash = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 1.45), splashMat);
+                splash.rotation.x = -Math.PI / 2;
+                splash.position.set(0, 0.025, -0.25);
+
+                group.add(base, stem, yoke, headPivot, splash);
+
+                if (usedSpotLights < MAX_SPOT_LIGHTS) {
+                    const spot = new THREE.SpotLight(0xffdfa8, 0, 16, Math.PI / 4.2, 0.92, 1.55);
+                    spot.position.set(0, 0.26, -0.05);
+                    spot.target.position.set(0, 3.26, -3.05);
+                    group.add(spot, spot.target);
+                    spotLightRef = spot;
+                    maxIntensityRef = 3.4;
+                    usedSpotLights += 1;
                 }
             }
 
+            placedLightControls.push({
+                id: item.id,
+                brightness,
+                bulbMat: bulbMatRef,
+                bulbScale: bulbScaleRef,
+                glowMat: glowMatRef,
+                glowScale: glowScaleRef,
+                beamMat: beamMatRef,
+                pointLight: pointLightRef,
+                spotLight: spotLightRef,
+                maxIntensity: maxIntensityRef
+            });
             lightGroup.add(group);
             lightMeshes[item.id] = group;
         });
@@ -1604,13 +1970,64 @@ export function createGarden(worldGroup) {
         groundGlowMats.forEach((mat) => {
             mat.opacity = lightFactor * 0.78;
         });
-        treeBulbMaterials.forEach(({ mat, phase }) => {
-            const twinkle = 0.65 + 0.35 * Math.sin(elapsed * 3.4 + phase);
-            mat.emissiveIntensity = lightFactor * 2.8 * twinkle;
+        placedLightControls.forEach((entry) => {
+            const eff = lightFactor * entry.brightness;
+            if (entry.bulbMat) {
+                entry.bulbMat.emissiveIntensity = eff * 2.2 * (entry.bulbScale ?? 1);
+            }
+            if (entry.glowMat) {
+                entry.glowMat.opacity = Math.min(1, eff * (entry.glowScale || 0.78));
+            }
+            if (entry.beamMat) {
+                entry.beamMat.opacity = Math.min(0.36, eff * 0.18);
+            }
+            if (entry.pointLight) {
+                entry.pointLight.intensity = eff * entry.maxIntensity;
+            }
+            if (entry.spotLight) {
+                entry.spotLight.intensity = eff * entry.maxIntensity;
+            }
         });
-        if (treeStarMesh) {
-            treeStarMesh.rotation.y = elapsed * 1.1;
+        const treeBaseFactor = treeTwinkleEnabled ? Math.max(lightFactor, 0.42) : lightFactor;
+        treeBulbMaterials.forEach(({ mat, mesh, phase }) => {
+            if (treeTwinkleEnabled) {
+                const wave = 0.5 + 0.5 * Math.sin(elapsed * 6.5 + phase * 1.9);
+                const burst = Math.pow(wave, 2.1);
+                mat.emissiveIntensity = treeBaseFactor * (0.45 + 4.4 * burst);
+                if (mesh) mesh.scale.setScalar(0.9 + 0.42 * burst);
+            } else {
+                mat.emissiveIntensity = lightFactor * 2.2;
+                if (mesh) mesh.scale.setScalar(1.0);
+            }
+        });
+        if (treeStarMaterial) {
+            treeStarMaterial.emissiveIntensity = treeTwinkleEnabled
+                ? treeBaseFactor * (1.7 + 1.5 * Math.sin(elapsed * 5.4))
+                : lightFactor * 2.1;
         }
+        if (treeStarMesh) {
+            treeStarMesh.rotation.y = elapsed * (treeTwinkleEnabled ? 2.1 : 0.9);
+        }
+        if (treeGlowMaterial) {
+            treeGlowMaterial.opacity = treeTwinkleEnabled
+                ? Math.min(1, treeBaseFactor * (0.68 + 0.25 * Math.sin(elapsed * 4.5)))
+                : lightFactor * 0.78;
+        }
+        if (treePointLight) {
+            treePointLight.intensity = treeTwinkleEnabled
+                ? treeBaseFactor * (2.8 + 1.4 * Math.sin(elapsed * 4.8))
+                : lightFactor * 3.4;
+        }
+        treeSparkles.forEach((sp) => {
+            sp.mesh.visible = treeTwinkleEnabled;
+            if (!treeTwinkleEnabled) return;
+            const wave = 0.5 + 0.5 * Math.sin(elapsed * 7.2 + sp.phase);
+            const burst = Math.pow(wave, 3.0);
+            sp.mat.opacity = 0.15 + 0.85 * burst;
+            sp.mesh.scale.setScalar(0.5 + 0.9 * burst);
+            sp.mesh.position.y = sp.baseY + Math.sin(elapsed * 3.0 + sp.phase) * 0.06;
+            sp.mesh.rotation.y = elapsed * 3.5 + sp.phase;
+        });
 
         const flicker = 1 + Math.sin(elapsed * 14) * 0.12 + Math.cos(elapsed * 23) * 0.08;
         if (fireLight) {
@@ -1660,8 +2077,14 @@ export function createGarden(worldGroup) {
         stringLightStrands = [];
         extraLights = [];
         groundGlowMats = [];
+        placedLightControls = [];
         treeBulbMaterials = [];
         treeStarMesh = null;
+        treeStarMaterial = null;
+        treePointLight = null;
+        treeGlowMaterial = null;
+        treeSparkles = [];
+        treeTwinkleEnabled = Boolean(viewState.treeTwinkle);
         hutBase = null;
         decoRoots = {};
 
@@ -2191,7 +2614,7 @@ export function createGarden(worldGroup) {
                         if (kDone) {
                             finishCatVisit();
                         }
-                    } else if (dist > 0.14 && catAI.legTimeout < 11) {
+                    } else if (dist > 0.16 && catAI.legTimeout < 14) {
                         const { movedX, movedZ } = stepCatToward(
                             pos,
                             catAI.target.x,
@@ -2201,6 +2624,36 @@ export function createGarden(worldGroup) {
                             catAI.steerSign || 1,
                             insideYard
                         );
+
+                        const movedDist = Math.hypot(movedX, movedZ);
+                        if (insideYard) {
+                            if (movedDist < speed * safeDt * 0.25) {
+                                catAI.stuckTimer = (catAI.stuckTimer || 0) + safeDt;
+                                if (catAI.stuckTimer > 0.7 && !catAI.flippedOnStuck) {
+                                    catAI.steerSign = -(catAI.steerSign || 1);
+                                    catAI.flippedOnStuck = true;
+                                } else if (catAI.stuckTimer > 1.55) {
+                                    catAI.stuckTimer = 0;
+                                    catAI.flippedOnStuck = false;
+                                    if (catAI.state === 'roam_walk') {
+                                        assignCatRoute(pickCatRoamTarget(), true);
+                                    } else if (catAI.finalTarget) {
+                                        assignCatRoute(catAI.finalTarget, true);
+                                    }
+                                }
+                            } else {
+                                catAI.stuckTimer = Math.max(0, (catAI.stuckTimer || 0) - safeDt * 2.5);
+                            }
+
+                            if (!catAI.mamaTrail) catAI.mamaTrail = [];
+                            const lastTrail = catAI.mamaTrail[catAI.mamaTrail.length - 1];
+                            if (!lastTrail || Math.hypot(pos.x - lastTrail.x, pos.z - lastTrail.z) >= 0.45) {
+                                catAI.mamaTrail.push({ x: pos.x, z: pos.z });
+                                if (catAI.mamaTrail.length > 24) {
+                                    catAI.mamaTrail.shift();
+                                }
+                            }
+                        }
 
                         if (catAI.state === 'enter_gate' && pos.z > rimZ) {
                             const t = Math.max(0, Math.min(1, (catFieldBounds.gateZ + 1.05 - pos.z) / 0.5));
@@ -2212,8 +2665,8 @@ export function createGarden(worldGroup) {
                             pos.y += (0 - pos.y) * Math.min(1, safeDt * 12);
                         }
 
-                        const yawSourceX = Math.hypot(movedX, movedZ) > 0.002 ? movedX : dx;
-                        const yawSourceZ = Math.hypot(movedX, movedZ) > 0.002 ? movedZ : dz;
+                        const yawSourceX = movedDist > 0.002 ? movedX : dx;
+                        const yawSourceZ = movedDist > 0.002 ? movedZ : dz;
                         const desiredYaw = Math.atan2(yawSourceX, yawSourceZ);
                         const angleDiff = Math.atan2(
                             Math.sin(desiredYaw - roamingCatRoot.rotation.y),
@@ -2221,22 +2674,39 @@ export function createGarden(worldGroup) {
                         );
                         roamingCatRoot.rotation.y += angleDiff * Math.min(1, safeDt * 8);
                         catAI.walkPhase += safeDt * 12;
+                    } else if (Array.isArray(catAI.waypoints) && catAI.waypoints.length > 1 && catAI.legTimeout < 14) {
+                        catAI.waypoints.shift();
+                        catAI.target = catAI.waypoints[0];
+                        catAI.stuckTimer = 0;
+                        catAI.flippedOnStuck = false;
                     } else {
                         pos.y = 0;
                         catAI.legTimeout = 0;
+                        catAI.stuckTimer = 0;
+                        catAI.flippedOnStuck = false;
                         catAI.steerSign = Math.random() < 0.5 ? 1 : -1;
                         if (catAI.state === 'enter_gate') {
                             catAI.state = 'to_bowl';
-                            catAI.target = getBowlStandPos();
+                            assignCatRoute(getBowlStandPos(), true);
                         } else if (catAI.state === 'to_bowl') {
-                            catAI.state = 'eating';
-                            catAI.timer = 3.2 + Math.random() * 1.8;
+                            if (dist > 1.25) {
+                                catAI.state = catAI.stayTimer <= 0 ? 'leave_gate' : 'roam_walk';
+                                assignCatRoute(
+                                    catAI.state === 'leave_gate'
+                                        ? { x: 0.3, z: catFieldBounds.gateZ - 0.9 }
+                                        : pickCatRoamTarget(),
+                                    true
+                                );
+                            } else {
+                                catAI.state = 'eating';
+                                catAI.timer = 3.2 + Math.random() * 1.8;
+                            }
                         } else if (catAI.state === 'roam_walk') {
                             catAI.state = 'roam_idle';
                             catAI.timer = 2.0 + Math.random() * 2.5;
                         } else if (catAI.state === 'leave_gate') {
                             catAI.state = 'leave_out';
-                            catAI.target = { x: 0.3, z: catFieldBounds.gateZ + 1.2 };
+                            assignCatRoute({ x: 0.3, z: catFieldBounds.gateZ + 1.2 }, false);
                         } else if (catAI.state === 'leave_out') {
                             if (roamingKittenRoot && roamingKittenRoot.position.z < catFieldBounds.gateZ + 0.98) {
                                 roamingCatRoot.visible = false;
@@ -2263,10 +2733,10 @@ export function createGarden(worldGroup) {
                         catAI.legTimeout = 0;
                         if (catAI.stayTimer <= 0) {
                             catAI.state = 'leave_gate';
-                            catAI.target = { x: 0.3, z: catFieldBounds.gateZ - 0.9 };
+                            assignCatRoute({ x: 0.3, z: catFieldBounds.gateZ - 0.9 }, true);
                         } else {
                             catAI.state = 'roam_walk';
-                            catAI.target = pickCatRoamTarget();
+                            assignCatRoute(pickCatRoamTarget(), true);
                         }
                     }
                 } else if (catAI.state === 'roam_idle') {
@@ -2275,13 +2745,13 @@ export function createGarden(worldGroup) {
                         catAI.legTimeout = 0;
                         if (catAI.stayTimer <= 0) {
                             catAI.state = 'leave_gate';
-                            catAI.target = { x: 0.3, z: catFieldBounds.gateZ - 0.9 };
+                            assignCatRoute({ x: 0.3, z: catFieldBounds.gateZ - 0.9 }, true);
                         } else if (Math.random() < 0.28) {
                             catAI.state = 'to_bowl';
-                            catAI.target = getBowlStandPos();
+                            assignCatRoute(getBowlStandPos(), true);
                         } else {
                             catAI.state = 'roam_walk';
-                            catAI.target = pickCatRoamTarget();
+                            assignCatRoute(pickCatRoamTarget(), true);
                         }
                     }
                 }
@@ -2308,7 +2778,7 @@ export function createGarden(worldGroup) {
                         animateCatPose(catRig, isWalking, catAI.state === 'eating', catAI.walkPhase, 0);
                     }
 
-                    // 아기 고양이 동행 추적 업데이트 (어미 퇴장 완료까지 기다린 뒤 함께 사라짐)
+                    // 아기 고양이 동행 추적 업데이트 (어미 발자취 트레일 추종 + 끼임 탈출)
                     if (roamingKittenRoot && kittenRig) {
                         const kPos = roamingKittenRoot.position;
                         let kTargetX = pos.x;
@@ -2323,6 +2793,20 @@ export function createGarden(worldGroup) {
                             kTargetX = 0.3;
                             kTargetZ = catFieldBounds.gateZ + 1.2;
                             stopDist = 0.14;
+                        } else if (Array.isArray(catAI.mamaTrail) && catAI.mamaTrail.length > 0 && kPos.z < catFieldBounds.gateZ - 0.25) {
+                            while (catAI.mamaTrail.length > 1) {
+                                const wp = catAI.mamaTrail[0];
+                                if (Math.hypot(wp.x - kPos.x, wp.z - kPos.z) < 0.55) {
+                                    catAI.mamaTrail.shift();
+                                } else {
+                                    break;
+                                }
+                            }
+                            if (Math.hypot(pos.x - kPos.x, pos.z - kPos.z) > 1.25 && catAI.mamaTrail.length > 0) {
+                                kTargetX = catAI.mamaTrail[0].x;
+                                kTargetZ = catAI.mamaTrail[0].z;
+                                stopDist = 0.2;
+                            }
                         }
 
                         const kdx = kTargetX - kPos.x;
@@ -2333,15 +2817,29 @@ export function createGarden(worldGroup) {
                         const kInsideYard = kPos.z < catFieldBounds.gateZ - 0.25 && kTargetZ < catFieldBounds.gateZ - 0.25;
 
                         if (kWalking) {
+                            const kSign = (catAI.kittenStuckTimer || 0) > 0.8 ? (catAI.steerSign || 1) : -(catAI.steerSign || 1);
                             const { movedX, movedZ } = stepCatToward(
                                 kPos,
                                 kTargetX,
                                 kTargetZ,
                                 kSpeed,
                                 safeDt,
-                                -(catAI.steerSign || 1),
+                                kSign,
                                 kInsideYard
                             );
+                            const kMoved = Math.hypot(movedX, movedZ);
+                            if (kInsideYard && kMoved < kSpeed * safeDt * 0.25) {
+                                catAI.kittenStuckTimer = (catAI.kittenStuckTimer || 0) + safeDt;
+                                if (catAI.kittenStuckTimer > 2.2) {
+                                    const kPath = findCatPath(kPos.x, kPos.z, pos.x, pos.z);
+                                    if (kPath.length > 0) {
+                                        catAI.mamaTrail = kPath;
+                                    }
+                                    catAI.kittenStuckTimer = 0;
+                                }
+                            } else {
+                                catAI.kittenStuckTimer = 0;
+                            }
                             if (catAI.state === 'enter_gate' && kPos.z > rimZ) {
                                 const kt = Math.max(0, Math.min(1, (catFieldBounds.gateZ + 1.25 - kPos.z) / 0.7));
                                 kPos.y = -0.35 * (1 - kt) + Math.sin(kt * Math.PI) * 0.34;
@@ -2351,8 +2849,8 @@ export function createGarden(worldGroup) {
                             } else {
                                 kPos.y += (0 - kPos.y) * Math.min(1, safeDt * 12);
                             }
-                            const kYawX = Math.hypot(movedX, movedZ) > 0.002 ? movedX : kdx;
-                            const kYawZ = Math.hypot(movedX, movedZ) > 0.002 ? movedZ : kdz;
+                            const kYawX = kMoved > 0.002 ? movedX : kdx;
+                            const kYawZ = kMoved > 0.002 ? movedZ : kdz;
                             const kYaw = Math.atan2(kYawX, kYawZ);
                             const kDiff = Math.atan2(
                                 Math.sin(kYaw - roamingKittenRoot.rotation.y),
@@ -2404,6 +2902,17 @@ export function createGarden(worldGroup) {
     // 텃밭 초기화
     buildVegetableGarden();
 
+    function setPlacedLightBrightness(lightId, brightness) {
+        const entry = placedLightControls.find((c) => c.id === lightId);
+        if (entry) {
+            entry.brightness = Math.max(0, Math.min(2, brightness));
+        }
+    }
+
+    function setTreeTwinkle(enabled) {
+        treeTwinkleEnabled = Boolean(enabled);
+    }
+
     return {
         rebuildFarmVisuals,
         updatePlacementTransforms,
@@ -2411,6 +2920,8 @@ export function createGarden(worldGroup) {
         setSeason,
         setGardenRows,
         updateLighting,
+        setPlacedLightBrightness,
+        setTreeTwinkle,
         update,
         getCropHitBoxes,
         getCropPlots,
