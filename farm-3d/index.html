@@ -14,7 +14,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
     <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
     <!-- TODO(security): 프로덕션 배포 시 서버 HTTP 응답 헤더로 X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Permissions-Policy, nonce 기반 CSP를 함께 설정하세요. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; worker-src 'self' blob:; object-src 'none'; base-uri 'self';">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com; connect-src 'self' ws://localhost:* ws://127.0.0.1:* https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://my-data-f2c6b.firebaseapp.com; frame-src 'self' https://my-data-f2c6b.firebaseapp.com https://accounts.google.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self';">
     <title>꿈꾸던 농막이 되었나요 - 머무름 | Nazar The Studio</title>
     <style>
         * {
@@ -1490,6 +1490,88 @@
         body.dark-mode .tutorial-item {
             background: rgba(255, 255, 255, 0.06);
         }
+
+        /* Firebase 클라우드 & 이웃 공유 카드 */
+        .cloud-panel {
+            border-radius: 16px;
+            padding: 12px 14px;
+            border: 1px solid rgba(99, 102, 241, 0.28);
+            background: rgba(99, 102, 241, 0.08);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        body.dark-mode .cloud-panel {
+            background: rgba(99, 102, 241, 0.14);
+            border-color: rgba(129, 140, 248, 0.35);
+        }
+        .cloud-panel.emerald {
+            border-color: rgba(16, 185, 129, 0.32);
+            background: rgba(16, 185, 129, 0.08);
+        }
+        body.dark-mode .cloud-panel.emerald {
+            background: rgba(16, 185, 129, 0.14);
+            border-color: rgba(52, 211, 153, 0.35);
+        }
+        .cloud-header-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .cloud-badge {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 3px 9px;
+            border-radius: 9999px;
+            background: rgba(100, 116, 139, 0.22);
+        }
+        .cloud-badge.google {
+            background: #2563eb;
+            color: #ffffff;
+        }
+        .cloud-badge.guest {
+            background: #64748b;
+            color: #ffffff;
+        }
+        .cloud-btn-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .cloud-btn-row .card-action-btn {
+            flex: 1;
+            min-width: 110px;
+            text-align: center;
+        }
+        .guestbook-input {
+            width: 100%;
+            padding: 8px 11px;
+            border-radius: 10px;
+            border: 1px solid rgba(100, 116, 139, 0.35);
+            background: rgba(255, 255, 255, 0.9);
+            color: #0f172a;
+            font-size: 0.82rem;
+            font-weight: 600;
+            outline: none;
+        }
+        body.dark-mode .guestbook-input {
+            background: rgba(15, 23, 42, 0.85);
+            color: #f8fafc;
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+        .drawer-section-title {
+            margin: 6px 2px 0;
+            font-size: 0.78rem;
+            font-weight: 700;
+            opacity: 0.75;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .bg-blue { background: #2563eb; }
     </style>
 </head>
 <body>
@@ -1699,7 +1781,7 @@
             <button id="btn-install-pwa" type="button" class="game-btn title-install-btn hidden">
                 📲 앱으로 설치하기 (PWA)
             </button>
-            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.1.13</div>
+            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.2.1</div>
         </div>
     </div>
 

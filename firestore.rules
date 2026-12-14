@@ -1,0 +1,459 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Database: (default) (Cloud Firestore Standard Edition, asia-northeast3)
+// Shared Firebase Project: my-data-f2c6b (nfs-tycoon-web + game_farm/farm-3d)
+//
+// ---------------------------------------------------------------
+// [App 1: nfs-tycoon-web]
+// ---------------------------------------------------------------
+//
+// Collection: leaderboard
+// Document ID: {uid} (Firebase Auth UID)
+// Access: Public read (non-PII rankings only), owner create/update, no delete
+// Fields:
+//   - uid: string (required, immutable, must equal request.auth.uid)
+//   - displayName: string (required, 1..40 chars)
+//   - photoURL: string (required, 0..500 chars)
+//   - bestCompletedCount: int (required, 0..100000, monotonic non-decreasing)
+//   - bestAvgCasesPerHour: number (required, 0..10000, monotonic non-decreasing)
+//   - bestPeakCasesPerHour: number (required, 0..10000, monotonic non-decreasing)
+//   - bestSurvivedSec: int (required, 0..864000, monotonic non-decreasing)
+//   - totalRuns: int (required, 1..100000, monotonic non-decreasing)
+//   - lastGameOverReason: string (required, 0..200 chars)
+//   - updatedAt: timestamp (required, must equal request.time)
+//
+// Collection: arcade_leaderboard
+// Document ID: {entryId} (auto-generated per game-over run)
+// Access: Public read (non-PII per-run arcade records), authenticated owner create only, immutable (no update, no delete)
+// Fields:
+//   - uid: string (required, immutable, must equal request.auth.uid)
+//   - displayName: string (required, 1..40 chars)
+//   - photoURL: string (required, 0..500 chars)
+//   - completedCount: int (required, 0..100000)
+//   - avgCasesPerHour: number (required, 0..10000)
+//   - peakCasesPerHour: number (required, 0..10000)
+//   - survivedSec: int (required, 0..864000)
+//   - peakReliability: number (required, 0..100)
+//   - peakTitleId: string (required, one of "", "trusted", "best", "legend")
+//   - maxCombo: int (required, 0..100000)
+//   - gameOverReason: string (required, 0..200 chars)
+//   - createdAt: timestamp (required, must equal request.time)
+//
+// Collection: users/{uid}/runs
+// Document ID: {runId}
+// Access: Owner read/create only, immutable (no update, no delete)
+// Fields:
+//   - uid: string (required, immutable, must equal request.auth.uid)
+//   - displayName: string (required, 1..40 chars)
+//   - completedCount: int (required, 0..100000)
+//   - avgCasesPerHour: number (required, 0..10000)
+//   - peakCasesPerHour: number (required, 0..10000)
+//   - survivedSec: int (required, 0..864000)
+//   - finalReliability: number (required, 0..100)
+//   - peakReliability: number (required, 0..100)
+//   - peakTitleId: string (required, one of "", "trusted", "best", "legend")
+//   - maxCombo: int (required, 0..100000)
+//   - finalBudget: int (required, 0..1000000000000)
+//   - gameOverReason: string (required, 0..200 chars)
+//   - createdAt: timestamp (required, must equal request.time)
+//
+// ---------------------------------------------------------------
+// [App 2: game_farm / farm-3d]
+// ---------------------------------------------------------------
+//
+// Collection: dream_farm_saves
+// Document ID: {uid} (Firebase Auth UID)
+// Access: Private per-user cloud save; owner read, create, update, delete only
+// Fields:
+//   - uid: string (required, immutable, must equal request.auth.uid)
+//   - farmTitle: string (required, 1..30 chars)
+//   - tier: int (required, 1..3)
+//   - fieldLevel: int (required, 0..5)
+//   - gold: number (required, 0..1000000000)
+//   - hearts: int (required, 0..1000000)
+//   - setupCompleted: bool (required)
+//   - tutorialCompleted: bool (required)
+//   - payloadJson: string (required, 2..32768 chars)
+//   - savedAt: int (required, 0..9999999999999, epoch ms)
+//   - updatedAt: timestamp (required, must equal request.time)
+//
+// Collection: dream_farm_neighbors
+// Document ID: {uid} (Firebase Auth UID)
+// Access: Public read (non-PII farm showcase only), owner create (likes == 0),
+//         owner update (likes unchanged) OR authenticated +1 likes-only increment,
+//         owner delete
+// Fields:
+//   - uid: string (required, immutable, must equal request.auth.uid)
+//   - ownerName: string (required, 1..20 chars)
+//   - farmTitle: string (required, 1..30 chars)
+//   - guestbook: string (required, 0..100 chars)
+//   - tier: int (required, 1..3)
+//   - fieldLevel: int (required, 0..5)
+//   - season: string (required, one of "spring", "summer", "autumn", "winter")
+//   - likes: int (required, 0..100000000)
+//   - snapshotJson: string (required, 2..32768 chars)
+//   - updatedAt: timestamp (required, must equal request.time)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path identified by userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify UID matches the authenticated user on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure UID field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string type and length bounds
+    function validStringLength(value, minLen, maxLen) {
+      return value is string &&
+        value.size() >= minLen &&
+        value.size() <= maxLen;
+    }
+
+    // Validate integer type and inclusive numeric bounds
+    function validIntRange(value, minVal, maxVal) {
+      return value is int &&
+        value >= minVal &&
+        value <= maxVal;
+    }
+
+    // Validate number (int or float) type and inclusive numeric bounds
+    function validNumberRange(value, minVal, maxVal) {
+      return value is number &&
+        value >= minVal &&
+        value <= maxVal;
+    }
+
+    // Validate peakTitleId enum value
+    function validPeakTitleId(value) {
+      return value is string &&
+        value in ['', 'trusted', 'best', 'legend'];
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    // --- nfs-tycoon-web ---
+
+    function leaderboardFields() {
+      return [
+        'uid',
+        'displayName',
+        'photoURL',
+        'bestCompletedCount',
+        'bestAvgCasesPerHour',
+        'bestPeakCasesPerHour',
+        'bestSurvivedSec',
+        'totalRuns',
+        'lastGameOverReason',
+        'updatedAt'
+      ];
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return hasRequiredFields(leaderboardFields()) &&
+        hasOnlyAllowedFields(leaderboardFields()) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        validStringLength(data.displayName, 1, 40) &&
+        validStringLength(data.photoURL, 0, 500) &&
+        validIntRange(data.bestCompletedCount, 0, 100000) &&
+        validNumberRange(data.bestAvgCasesPerHour, 0, 10000) &&
+        validNumberRange(data.bestPeakCasesPerHour, 0, 10000) &&
+        validIntRange(data.bestSurvivedSec, 0, 864000) &&
+        validIntRange(data.totalRuns, 1, 100000) &&
+        validStringLength(data.lastGameOverReason, 0, 200) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isMonotonicLeaderboardUpdate(nextData, prevData) {
+      return areImmutableFieldsUnchanged(['uid']) &&
+        uidNotModified() &&
+        nextData.uid == prevData.uid &&
+        nextData.totalRuns >= prevData.totalRuns &&
+        nextData.bestCompletedCount >= prevData.bestCompletedCount &&
+        nextData.bestAvgCasesPerHour >= prevData.bestAvgCasesPerHour &&
+        nextData.bestPeakCasesPerHour >= prevData.bestPeakCasesPerHour &&
+        nextData.bestSurvivedSec >= prevData.bestSurvivedSec;
+    }
+
+    function arcadeLeaderboardFields() {
+      return [
+        'uid',
+        'displayName',
+        'photoURL',
+        'completedCount',
+        'avgCasesPerHour',
+        'peakCasesPerHour',
+        'survivedSec',
+        'peakReliability',
+        'peakTitleId',
+        'maxCombo',
+        'gameOverReason',
+        'createdAt'
+      ];
+    }
+
+    function isValidArcadeLeaderboardEntry(data) {
+      return hasRequiredFields(arcadeLeaderboardFields()) &&
+        hasOnlyAllowedFields(arcadeLeaderboardFields()) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        validStringLength(data.displayName, 1, 40) &&
+        validStringLength(data.photoURL, 0, 500) &&
+        validIntRange(data.completedCount, 0, 100000) &&
+        validNumberRange(data.avgCasesPerHour, 0, 10000) &&
+        validNumberRange(data.peakCasesPerHour, 0, 10000) &&
+        validIntRange(data.survivedSec, 0, 864000) &&
+        validNumberRange(data.peakReliability, 0, 100) &&
+        validPeakTitleId(data.peakTitleId) &&
+        validIntRange(data.maxCombo, 0, 100000) &&
+        validStringLength(data.gameOverReason, 0, 200) &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    function runFields() {
+      return [
+        'uid',
+        'displayName',
+        'completedCount',
+        'avgCasesPerHour',
+        'peakCasesPerHour',
+        'survivedSec',
+        'finalReliability',
+        'peakReliability',
+        'peakTitleId',
+        'maxCombo',
+        'finalBudget',
+        'gameOverReason',
+        'createdAt'
+      ];
+    }
+
+    function isValidRun(data) {
+      return hasRequiredFields(runFields()) &&
+        hasOnlyAllowedFields(runFields()) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        validStringLength(data.displayName, 1, 40) &&
+        validIntRange(data.completedCount, 0, 100000) &&
+        validNumberRange(data.avgCasesPerHour, 0, 10000) &&
+        validNumberRange(data.peakCasesPerHour, 0, 10000) &&
+        validIntRange(data.survivedSec, 0, 864000) &&
+        validNumberRange(data.finalReliability, 0, 100) &&
+        validNumberRange(data.peakReliability, 0, 100) &&
+        validPeakTitleId(data.peakTitleId) &&
+        validIntRange(data.maxCombo, 0, 100000) &&
+        validIntRange(data.finalBudget, 0, 1000000000000) &&
+        validStringLength(data.gameOverReason, 0, 200) &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    // --- game_farm / farm-3d ---
+
+    function dreamFarmSaveFields() {
+      return [
+        'uid',
+        'farmTitle',
+        'tier',
+        'fieldLevel',
+        'gold',
+        'hearts',
+        'setupCompleted',
+        'tutorialCompleted',
+        'payloadJson',
+        'savedAt',
+        'updatedAt'
+      ];
+    }
+
+    function isValidDreamFarmSave(data) {
+      return hasRequiredFields(dreamFarmSaveFields()) &&
+        hasOnlyAllowedFields(dreamFarmSaveFields()) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        validStringLength(data.farmTitle, 1, 30) &&
+        validIntRange(data.tier, 1, 3) &&
+        validIntRange(data.fieldLevel, 0, 5) &&
+        validNumberRange(data.gold, 0, 1000000000) &&
+        validIntRange(data.hearts, 0, 1000000) &&
+        data.setupCompleted is bool &&
+        data.tutorialCompleted is bool &&
+        validStringLength(data.payloadJson, 2, 32768) &&
+        validIntRange(data.savedAt, 0, 9999999999999) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function dreamFarmNeighborFields() {
+      return [
+        'uid',
+        'ownerName',
+        'farmTitle',
+        'guestbook',
+        'tier',
+        'fieldLevel',
+        'season',
+        'likes',
+        'snapshotJson',
+        'updatedAt'
+      ];
+    }
+
+    function isValidDreamFarmNeighbor(data) {
+      return hasRequiredFields(dreamFarmNeighborFields()) &&
+        hasOnlyAllowedFields(dreamFarmNeighborFields()) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        validStringLength(data.ownerName, 1, 20) &&
+        validStringLength(data.farmTitle, 1, 30) &&
+        validStringLength(data.guestbook, 0, 100) &&
+        validIntRange(data.tier, 1, 3) &&
+        validIntRange(data.fieldLevel, 0, 5) &&
+        data.season is string &&
+        data.season in ['spring', 'summer', 'autumn', 'winter'] &&
+        validIntRange(data.likes, 0, 100000000) &&
+        validStringLength(data.snapshotJson, 2, 32768) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // --- nfs-tycoon-web ---
+
+    // Public leaderboard (non-PII aggregate game records)
+    match /leaderboard/{uid} {
+      allow read: if true;
+
+      allow create: if isOwner(uid) &&
+        uidUnchanged() &&
+        isValidLeaderboardEntry(request.resource.data);
+
+      allow update: if isOwner(uid) &&
+        isValidLeaderboardEntry(request.resource.data) &&
+        isMonotonicLeaderboardUpdate(request.resource.data, resource.data);
+
+      allow delete: if false;
+    }
+
+    // Public arcade leaderboard (immutable per-run records, non-PII)
+    match /arcade_leaderboard/{entryId} {
+      allow read: if true;
+
+      allow create: if isAuthenticated() &&
+        request.resource.data.uid == request.auth.uid &&
+        isValidArcadeLeaderboardEntry(request.resource.data);
+
+      allow update, delete: if false;
+    }
+
+    // Private per-user run history (append-only)
+    match /users/{uid}/runs/{runId} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid) &&
+        uidUnchanged() &&
+        isValidRun(request.resource.data);
+
+      allow update, delete: if false;
+    }
+
+    // --- game_farm / farm-3d ---
+
+    // Private per-user cloud save
+    match /dream_farm_saves/{uid} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid) &&
+        uidUnchanged() &&
+        isValidDreamFarmSave(request.resource.data);
+
+      allow update: if isOwner(uid) &&
+        areImmutableFieldsUnchanged(['uid']) &&
+        uidNotModified() &&
+        isValidDreamFarmSave(request.resource.data);
+
+      allow delete: if isOwner(uid);
+    }
+
+    // Public non-PII neighbor farm showcase + authenticated water/like (+1)
+    match /dream_farm_neighbors/{uid} {
+      allow read: if true;
+
+      allow create: if isOwner(uid) &&
+        uidUnchanged() &&
+        isValidDreamFarmNeighbor(request.resource.data) &&
+        request.resource.data.likes == 0;
+
+      allow update: if (
+        isOwner(uid) &&
+        areImmutableFieldsUnchanged(['uid']) &&
+        uidNotModified() &&
+        isValidDreamFarmNeighbor(request.resource.data) &&
+        request.resource.data.likes == resource.data.likes
+      ) || (
+        isAuthenticated() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes']) &&
+        request.resource.data.likes is int &&
+        request.resource.data.likes == resource.data.likes + 1 &&
+        request.resource.data.likes >= 1 &&
+        request.resource.data.likes <= 100000000
+      );
+
+      allow delete: if isOwner(uid);
+    }
+
+    // Explicit default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

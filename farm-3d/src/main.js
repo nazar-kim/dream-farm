@@ -7,6 +7,19 @@ import {
     createGarden
 } from './garden.js';
 import { version as PKG_VERSION } from '../package.json';
+import {
+    deleteFarmFromCloud,
+    fetchNeighborFarms,
+    getFirebaseUser,
+    incrementNeighborLikes,
+    initFirebaseAuth,
+    loadFarmFromCloud,
+    publishNeighborFarm,
+    saveFarmToCloud,
+    signInWithGoogleAccount,
+    signOutToGuest,
+    unpublishNeighborFarm
+} from './firebaseClient.js';
 
 const SEASONS = [
     { id: 'spring', name: '봄', icon: '🌸' },
@@ -482,6 +495,18 @@ let tutorialCompleted = false;
 let isResettingSave = false;
 let saveTickCounter = 0;
 
+let firebaseUser = null;
+let firebaseAuthError = null;
+let lastCloudSavedAt = 0;
+let cloudSaveInFlight = false;
+const CLOUD_SAVE_THROTTLE_MS = 20000;
+let liveNeighbors = [];
+let liveNeighborsLoaded = false;
+let liveNeighborsLoading = false;
+let neighborGuestbookText = '';
+let currentDrawerTab = null;
+const likedNeighborUids = new Set();
+
 function buildSavePayload() {
     return {
         version: 1,
@@ -503,12 +528,20 @@ function saveGameData() {
     } catch {
         // 저장소 접근 제한(프라이빗 모드 등) 시 조용히 무시
     }
+    if (setupCompleted && !isVisitingNeighbor && getFirebaseUser()) {
+        syncFarmToCloud({ silent: true, force: false });
+    }
 }
 
 function applySavePayload(parsed, { resetMissing = false } = {}) {
     if (!parsed || typeof parsed !== 'object' || !parsed.farmState) return false;
 
     const fs = parsed.farmState;
+    if (typeof fs.ownerName === 'string' && fs.ownerName.trim()) {
+        myFarmState.ownerName = fs.ownerName.trim().slice(0, 20);
+    } else if (resetMissing) {
+        myFarmState.ownerName = '나';
+    }
     if (typeof fs.farmTitle === 'string' && fs.farmTitle.trim()) {
         myFarmState.farmTitle = fs.farmTitle.trim().slice(0, 20);
     }
@@ -713,6 +746,40 @@ function exportFarmJson() {
     }
 }
 
+function applyImportedPayload(normalized, { openNeighborDrawer = false } = {}) {
+    if (!applySavePayload(normalized, { resetMissing: true })) {
+        return false;
+    }
+
+    isVisitingNeighbor = false;
+    currentNeighbor = null;
+    activeViewState = myFarmState;
+    setupCompleted = true;
+    tutorialCompleted = true;
+    if (gamePhase === 'setup') {
+        gamePhase = 'playing';
+        isInitialPlacement = false;
+        document.getElementById('setup-modal').classList.add('hidden');
+        document.getElementById('action-footer').classList.remove('hidden');
+    }
+
+    env.setFieldLevel(myFarmState.fieldLevel || 0);
+    updateCameraLimits();
+    applySeason(myFarmState.season, { silent: true });
+    garden.setGardenRows(myFarmState.gardenRows, { resetChangedRows: false });
+    garden.rebuildFarmVisuals(activeViewState, env.getTimeState().currentTimeValue);
+    if (isClockMode) {
+        applyClockWidgetPosition();
+        updateClockDisplay(env.getTimeState().currentTimeValue);
+    }
+    updateTitleScreenSaveBadge();
+    updateHUD();
+    if (openNeighborDrawer) {
+        openDrawer('neighbor');
+    }
+    return true;
+}
+
 async function importFarmJsonFile(file) {
     if (!file) return;
     try {
@@ -725,40 +792,305 @@ async function importFarmJsonFile(file) {
                     ? { farmState: parsed, setupCompleted: true, tutorialCompleted: true }
                     : null);
 
-        if (!applySavePayload(normalized, { resetMissing: true })) {
+        if (!applyImportedPayload(normalized, { openNeighborDrawer: true })) {
             showToast('❌ 올바른 농막 JSON 파일 형식이 아니에요!');
             return;
         }
 
-        isVisitingNeighbor = false;
-        currentNeighbor = null;
-        activeViewState = myFarmState;
-        setupCompleted = true;
-        tutorialCompleted = true;
-        if (gamePhase === 'setup') {
-            gamePhase = 'playing';
-            isInitialPlacement = false;
-            document.getElementById('setup-modal').classList.add('hidden');
-            document.getElementById('action-footer').classList.remove('hidden');
-        }
-
-        env.setFieldLevel(myFarmState.fieldLevel || 0);
-        updateCameraLimits();
-        applySeason(myFarmState.season, { silent: true });
-        garden.setGardenRows(myFarmState.gardenRows, { resetChangedRows: false });
-        garden.rebuildFarmVisuals(activeViewState, env.getTimeState().currentTimeValue);
-        if (isClockMode) {
-            applyClockWidgetPosition();
-            updateClockDisplay(env.getTimeState().currentTimeValue);
-        }
-        updateHUD();
         saveGameData();
         playBuildSound();
-        openDrawer('neighbor');
         showToast(`📂 [${myFarmState.farmTitle}] JSON 데이터를 불러왔어요!`);
     } catch {
         showToast('❌ JSON 파일을 읽거나 파싱하지 못했어요.');
     }
+}
+
+function formatFirebaseErrorMsg(err, fallback = '요청 처리 중 오류가 발생했습니다.') {
+    const code = err && err.code ? String(err.code) : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return '로그인 창이 닫혔습니다.';
+    }
+    if (code === 'auth/popup-blocked') {
+        return '브라우저에서 팝업이 차단되었어요. 팝업을 허용한 뒤 다시 시도해 주세요.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+        return '현재 도메인이 Firebase 승인 도메인에 등록되지 않았습니다.';
+    }
+    if (code === 'permission-denied') {
+        return '클라우드 접근 권한이 부족하거나 데이터 형식이 맞지 않습니다.';
+    }
+    if (code === 'unavailable' || code === 'network-request-failed') {
+        return '네트워크 연결이 원활하지 않습니다. 잠시 후 다시 시도해 주세요.';
+    }
+    return (err && err.message) || fallback;
+}
+
+function refreshNeighborDrawerIfOpen() {
+    const panel = document.getElementById('drawer-panel');
+    const contentEl = document.getElementById('drawer-content');
+    if (!panel || !panel.classList.contains('open') || currentDrawerTab !== 'neighbor' || !contentEl) {
+        return;
+    }
+    const active = document.activeElement;
+    if (active && contentEl.contains(active) && active.tagName === 'INPUT') {
+        return;
+    }
+    renderNeighborDrawer(contentEl);
+}
+
+function buildNeighborSnapshotJson() {
+    const snapshot = {
+        tier: Math.max(1, Math.min(3, Math.floor(myFarmState.tier || 1))),
+        fieldLevel: clampFieldLevel(myFarmState.fieldLevel || 0),
+        season: SEASONS.some((s) => s.id === myFarmState.season) ? myFarmState.season : 'spring',
+        gardenRows: Array.isArray(myFarmState.gardenRows) ? myFarmState.gardenRows.slice(0, 3) : ['lettuce', 'tomato', 'sweetpotato'],
+        colors: myFarmState.colors,
+        cabinPos: myFarmState.cabinPos,
+        cabinRot: myFarmState.cabinRot || 0,
+        gardenPos: myFarmState.gardenPos,
+        gardenRot: myFarmState.gardenRot || 0,
+        pathTiles: myFarmState.pathTiles || [],
+        placedLights: myFarmState.placedLights || [],
+        decoTransforms: myFarmState.decoTransforms,
+        decorations: myFarmState.decorations,
+        treeTwinkle: Boolean(myFarmState.treeTwinkle)
+    };
+    return JSON.stringify(snapshot);
+}
+
+async function syncFarmToCloud({ silent = false, force = false } = {}) {
+    const user = getFirebaseUser();
+    if (!user || isResettingSave || !setupCompleted) return false;
+    const now = Date.now();
+    if (!force && now - lastCloudSavedAt < CLOUD_SAVE_THROTTLE_MS) return false;
+    if (cloudSaveInFlight) return false;
+
+    cloudSaveInFlight = true;
+    try {
+        const payload = buildSavePayload();
+        await saveFarmToCloud(user.uid, {
+            farmTitle: myFarmState.farmTitle || '나의 농막',
+            tier: Math.max(1, Math.min(3, Math.floor(myFarmState.tier || 1))),
+            fieldLevel: clampFieldLevel(myFarmState.fieldLevel || 0),
+            gold: Math.max(0, Number(myFarmState.gold) || 0),
+            hearts: Math.max(0, Math.floor(myFarmState.hearts || 0)),
+            setupCompleted,
+            tutorialCompleted,
+            payloadJson: JSON.stringify(payload),
+            savedAt: payload.savedAt
+        });
+        lastCloudSavedAt = Date.now();
+        refreshNeighborDrawerIfOpen();
+        if (!silent) {
+            playBuildSound();
+            showToast('☁️ 내 농막을 클라우드에 저장했어요!');
+        }
+        return true;
+    } catch (err) {
+        if (!silent) {
+            showToast(`❌ 클라우드 저장 실패: ${formatFirebaseErrorMsg(err)}`);
+        }
+        return false;
+    } finally {
+        cloudSaveInFlight = false;
+    }
+}
+
+async function restoreFarmFromCloud({ silentIfEmpty = false, openNeighborDrawer = false } = {}) {
+    const user = getFirebaseUser();
+    if (!user) {
+        if (!silentIfEmpty) showToast('⏳ Firebase 연결 중입니다. 잠시 후 다시 시도해 주세요.');
+        return false;
+    }
+    try {
+        const docData = await loadFarmFromCloud(user.uid);
+        if (!docData || typeof docData.payloadJson !== 'string') {
+            if (!silentIfEmpty) showToast('☁️ 이 계정에 저장된 클라우드 농막이 아직 없어요.');
+            return false;
+        }
+        const parsed = JSON.parse(docData.payloadJson);
+        if (!applyImportedPayload(parsed, { openNeighborDrawer })) {
+            if (!silentIfEmpty) showToast('❌ 클라우드 데이터 형식을 해석하지 못했어요.');
+            return false;
+        }
+        lastCloudSavedAt = docData.savedAt || Date.now();
+        try {
+            localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(buildSavePayload()));
+        } catch {
+            // 무시
+        }
+        if (!silentIfEmpty) {
+            playBuildSound();
+            showToast(`☁️ [${myFarmState.farmTitle}] 클라우드 데이터를 불러왔어요!`);
+        }
+        refreshNeighborDrawerIfOpen();
+        return true;
+    } catch (err) {
+        if (!silentIfEmpty) {
+            showToast(`❌ 클라우드 불러오기 실패: ${formatFirebaseErrorMsg(err)}`);
+        }
+        return false;
+    }
+}
+
+function parseFirestoreNeighborDoc(doc) {
+    try {
+        const snap = JSON.parse(doc.snapshotJson || '{}');
+        return {
+            id: `fb_${doc.id}`,
+            uid: doc.uid || doc.id,
+            isLive: true,
+            ownerName: doc.ownerName || '이웃 농부',
+            farmTitle: doc.farmTitle || '이웃 농막',
+            guestbook: doc.guestbook || '',
+            likes: Number.isFinite(doc.likes) ? doc.likes : 0,
+            tier: Math.max(1, Math.min(3, Math.floor(doc.tier || 1))),
+            fieldLevel: clampFieldLevel(doc.fieldLevel || 0),
+            season: SEASONS.some((s) => s.id === doc.season) ? doc.season : 'spring',
+            gardenRows: Array.isArray(snap.gardenRows) && snap.gardenRows.length === 3 ? snap.gardenRows : ['lettuce', 'tomato', 'sweetpotato'],
+            colors: snap.colors || { bodyColor: '#2b6cb0', roofColor: '#1e4e8c' },
+            cabinPos: snap.cabinPos || { x: 0.2, z: -2.5 },
+            cabinRot: Number(snap.cabinRot) || 0,
+            gardenPos: snap.gardenPos || { x: -3.4, z: 4.7 },
+            gardenRot: Number(snap.gardenRot) || 0,
+            pathTiles: Array.isArray(snap.pathTiles) ? snap.pathTiles : [],
+            placedLights: Array.isArray(snap.placedLights) ? snap.placedLights : [],
+            decoTransforms: snap.decoTransforms || myFarmState.decoTransforms,
+            decorations: snap.decorations || {},
+            treeTwinkle: Boolean(snap.treeTwinkle)
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function refreshLiveNeighbors({ silent = false } = {}) {
+    if (liveNeighborsLoading) return;
+    liveNeighborsLoading = true;
+    refreshNeighborDrawerIfOpen();
+    try {
+        const docs = await fetchNeighborFarms(20);
+        liveNeighbors = docs.map(parseFirestoreNeighborDoc).filter(Boolean);
+        liveNeighborsLoaded = true;
+        if (!silent) {
+            showToast(`🌐 실시간 이웃 농막 ${liveNeighbors.length}곳을 불러왔어요!`);
+        }
+    } catch (err) {
+        if (!silent) {
+            showToast(`❌ 이웃 목록 불러오기 실패: ${formatFirebaseErrorMsg(err)}`);
+        }
+    } finally {
+        liveNeighborsLoading = false;
+        refreshNeighborDrawerIfOpen();
+    }
+}
+
+async function handleGoogleSignInClick() {
+    playClickSound();
+    try {
+        const res = await signInWithGoogleAccount();
+        firebaseUser = res.user;
+        firebaseAuthError = null;
+        if (res.user && res.user.displayName && (!myFarmState.ownerName || myFarmState.ownerName === '나')) {
+            myFarmState.ownerName = res.user.displayName.slice(0, 20);
+        }
+        if (res.linked) {
+            await syncFarmToCloud({ silent: true, force: true });
+            showToast('✅ Google 계정이 연동되고 현재 농막을 클라우드에 저장했어요!');
+        } else if (res.switched) {
+            const cloudDoc = await loadFarmFromCloud(res.user.uid);
+            if (cloudDoc && typeof cloudDoc.payloadJson === 'string') {
+                await restoreFarmFromCloud({ silentIfEmpty: true, openNeighborDrawer: false });
+                showToast(`☁️ Google 계정 [${myFarmState.farmTitle}] 농막을 불러왔어요!`);
+            } else {
+                await syncFarmToCloud({ silent: true, force: true });
+                showToast('✅ Google 계정으로 전환하고 현재 농막을 클라우드에 저장했어요!');
+            }
+        }
+        refreshNeighborDrawerIfOpen();
+    } catch (err) {
+        showToast(`❌ Google 로그인 실패: ${formatFirebaseErrorMsg(err)}`);
+    }
+}
+
+async function handleGoogleSignOutClick() {
+    playClickSound();
+    try {
+        await signOutToGuest();
+        showToast('👤 게스트 모드로 전환합니다.');
+    } catch (err) {
+        showToast(`❌ 전환 실패: ${formatFirebaseErrorMsg(err)}`);
+    }
+}
+
+async function handlePublishNeighbor() {
+    playClickSound();
+    const user = getFirebaseUser();
+    if (!user) {
+        showToast('⏳ Firebase 연결 중입니다. 잠시 후 다시 시도해 주세요.');
+        return;
+    }
+    if (!setupCompleted) {
+        showToast('먼저 내 농막 이름·배치를 완료한 뒤 공개할 수 있어요!');
+        return;
+    }
+    try {
+        const ownerName =
+            myFarmState.ownerName && myFarmState.ownerName !== '나'
+                ? myFarmState.ownerName
+                : (user.displayName ? user.displayName.slice(0, 20) : '익명 농부');
+        await publishNeighborFarm(user.uid, {
+            ownerName,
+            farmTitle: myFarmState.farmTitle || '나의 농막',
+            guestbook: (neighborGuestbookText || '').trim().slice(0, 100),
+            tier: Math.max(1, Math.min(3, Math.floor(myFarmState.tier || 1))),
+            fieldLevel: clampFieldLevel(myFarmState.fieldLevel || 0),
+            season: myFarmState.season || 'spring',
+            snapshotJson: buildNeighborSnapshotJson()
+        });
+        playBuildSound();
+        showToast('✨ 내 농막을 실시간 이웃 목록에 공개했어요!');
+        await refreshLiveNeighbors({ silent: true });
+    } catch (err) {
+        showToast(`❌ 이웃 공개 실패: ${formatFirebaseErrorMsg(err)}`);
+    }
+}
+
+async function handleUnpublishNeighbor() {
+    playClickSound();
+    const user = getFirebaseUser();
+    if (!user) return;
+    try {
+        await unpublishNeighborFarm(user.uid);
+        showToast('🙈 내 농막 공개를 내렸습니다.');
+        await refreshLiveNeighbors({ silent: true });
+    } catch (err) {
+        showToast(`❌ 공개 내리기 실패: ${formatFirebaseErrorMsg(err)}`);
+    }
+}
+
+function setupFirebaseSession() {
+    initFirebaseAuth(async (user, err) => {
+        firebaseUser = user;
+        firebaseAuthError = err || null;
+        if (!user) {
+            refreshNeighborDrawerIfOpen();
+            return;
+        }
+        let hasLocalSave = false;
+        try {
+            hasLocalSave = Boolean(localStorage.getItem(SAVE_STORAGE_KEY));
+        } catch {
+            hasLocalSave = false;
+        }
+        if (!hasLocalSave && !setupCompleted) {
+            const restored = await restoreFarmFromCloud({ silentIfEmpty: true });
+            if (restored) {
+                showToast(`☁️ 클라우드에서 [${myFarmState.farmTitle}]을 복원했어요!`);
+            }
+        }
+        refreshNeighborDrawerIfOpen();
+    });
 }
 
 /* =====================================================================
@@ -897,24 +1229,13 @@ function initThree() {
     initTitleScreen(Boolean(loaded && setupCompleted));
 }
 
-const APP_VERSION = PKG_VERSION || '1.1.13';
+const APP_VERSION = PKG_VERSION || '1.2.1';
 
-function initTitleScreen(hasSavedFarm) {
-    isTitleScreen = true;
-    gamePhase = 'title';
-    document.body.classList.add('title-mode');
-
-    const titleScreen = document.getElementById('title-screen');
+function updateTitleScreenSaveBadge() {
     const saveBadge = document.getElementById('title-save-badge');
     const startBtn = document.getElementById('btn-title-start');
-    const creditEl = document.getElementById('title-credit');
-    if (creditEl) {
-        creditEl.textContent = `Developed by Nazar The Studio · v${APP_VERSION}`;
-    }
-    if (!titleScreen || !startBtn) return;
-
-    titleScreen.classList.remove('hidden');
-    if (hasSavedFarm) {
+    if (!startBtn) return;
+    if (setupCompleted) {
         const tierInfo = FARM_TIERS.find((t) => t.tier === myFarmState.tier) || FARM_TIERS[0];
         if (saveBadge) {
             saveBadge.textContent = `🏡 ${myFarmState.farmTitle} · ${tierInfo.badge} · 🪙 ${formatGoldDisplay(myFarmState.gold)}`;
@@ -925,6 +1246,26 @@ function initTitleScreen(hasSavedFarm) {
         if (saveBadge) saveBadge.classList.add('hidden');
         startBtn.textContent = '🌱 나만의 농막 시작하기';
     }
+}
+
+function initTitleScreen(hasSavedFarm) {
+    isTitleScreen = true;
+    gamePhase = 'title';
+    document.body.classList.add('title-mode');
+
+    const titleScreen = document.getElementById('title-screen');
+    const startBtn = document.getElementById('btn-title-start');
+    const creditEl = document.getElementById('title-credit');
+    if (creditEl) {
+        creditEl.textContent = `Developed by Nazar The Studio · v${APP_VERSION}`;
+    }
+    if (!titleScreen || !startBtn) return;
+
+    titleScreen.classList.remove('hidden');
+    if (hasSavedFarm) {
+        setupCompleted = true;
+    }
+    updateTitleScreenSaveBadge();
 
     startBtn.addEventListener('click', () => {
         playBuildSound();
@@ -932,7 +1273,7 @@ function initTitleScreen(hasSavedFarm) {
         document.body.classList.remove('title-mode');
         titleScreen.classList.add('hidden');
 
-        if (hasSavedFarm) {
+        if (setupCompleted) {
             isInitialPlacement = false;
             gamePhase = 'playing';
             document.getElementById('setup-modal').classList.add('hidden');
@@ -2759,6 +3100,7 @@ function applySeason(seasonId, { silent = false } = {}) {
 
 function openDrawer(tab) {
     playClickSound();
+    currentDrawerTab = tab;
     const titleEl = document.getElementById('drawer-title');
     const contentEl = document.getElementById('drawer-content');
 
@@ -2775,8 +3117,11 @@ function openDrawer(tab) {
         titleEl.textContent = '⛺ 마당 꾸미기 (인테리어 버프)';
         renderDecoDrawer(contentEl);
     } else if (tab === 'neighbor') {
-        titleEl.textContent = '🏘️ 이웃집 농막 구경 (Firebase 미리보기)';
+        titleEl.textContent = '🏘️ 이웃집 농막 & 클라우드';
         renderNeighborDrawer(contentEl);
+        if (!liveNeighborsLoaded && !liveNeighborsLoading) {
+            refreshLiveNeighbors({ silent: true });
+        }
     }
 
     document.getElementById('drawer-backdrop').classList.remove('hidden');
@@ -3002,7 +3347,7 @@ function createSaveResetButton() {
     let resetTimer = null;
     const resetBtn = createEl('button', 'game-btn full-return-btn bg-rose', '🗑️ 저장 데이터 초기화 (새로 시작)');
     resetBtn.type = 'button';
-    resetBtn.addEventListener('click', () => {
+    resetBtn.addEventListener('click', async () => {
         playClickSound();
         if (!resetArmed) {
             resetArmed = true;
@@ -3014,6 +3359,8 @@ function createSaveResetButton() {
             return;
         }
         if (resetTimer) clearTimeout(resetTimer);
+        resetBtn.disabled = true;
+        resetBtn.textContent = '⏳ 초기화 중...';
         isResettingSave = true;
         window.removeEventListener('beforeunload', saveGameData);
         try {
@@ -3021,12 +3368,20 @@ function createSaveResetButton() {
         } catch {
             // 무시
         }
+        const user = getFirebaseUser();
+        if (user) {
+            await Promise.race([
+                deleteFarmFromCloud(user.uid).catch(() => {}),
+                new Promise((resolve) => setTimeout(resolve, 1500))
+            ]);
+        }
         window.location.reload();
     });
     return resetBtn;
 }
 
 function closeDrawer() {
+    currentDrawerTab = null;
     document.getElementById('drawer-backdrop').classList.add('hidden');
     document.getElementById('drawer-panel').classList.remove('open');
 }
@@ -3396,6 +3751,34 @@ function toggleDeco(id) {
     }
 }
 
+function renderNeighborCard(nb, isCurrentUser = false) {
+    const isHere = isVisitingNeighbor && currentNeighbor && currentNeighbor.id === nb.id;
+    const tierInfo = FARM_TIERS.find((t) => t.tier === nb.tier) || FARM_TIERS[0];
+
+    const card = createEl('div', `drawer-card${isHere ? ' active-indigo' : ''}`);
+    const left = createEl('div');
+
+    const titleRow = createEl('div', 'card-title-row');
+    titleRow.appendChild(createEl('span', 'card-badge-indigo', tierInfo.badge));
+    titleRow.appendChild(createEl('h3', 'card-title', nb.farmTitle));
+    if (isCurrentUser) {
+        titleRow.appendChild(createEl('span', 'card-badge-amber', '내 농막'));
+    }
+
+    left.appendChild(titleRow);
+    left.appendChild(createEl('p', 'card-desc', `주인: ${nb.ownerName} · ❤️ ${nb.likes}`));
+    if (nb.guestbook) {
+        left.appendChild(createEl('p', 'guestbook-quote', `"${nb.guestbook}"`));
+    }
+    card.appendChild(left);
+
+    const btn = createEl('button', 'game-btn card-action-btn bg-indigo', isHere ? '구경 중' : '놀러가기');
+    btn.type = 'button';
+    btn.addEventListener('click', () => visitNeighbor(nb.id));
+    card.appendChild(btn);
+    return card;
+}
+
 function renderNeighborDrawer(container) {
     container.replaceChildren();
     container.appendChild(createSaveResetButton());
@@ -3403,14 +3786,133 @@ function renderNeighborDrawer(container) {
         createEl(
             'p',
             'drawer-notice',
-            '💡 추후 Firebase Firestore를 연결하면 다른 유저의 농막 JSON 데이터를 불러와 이처럼 360도 3D로 구경하고 품앗이를 할 수 있습니다.'
+            '☁️ Firebase가 연결되었습니다! 게스트로 자동 클라우드 저장을 이용하거나 Google 로그인으로 기기 간 동기화·실시간 이웃 농막 공유를 즐겨보세요.'
         )
     );
 
-    // 내 농막 로컬 데이터 JSON 백업 · 불러오기 카드
-    const jsonCard = createEl('div', 'drawer-card active-emerald');
+    // 1. Firebase 계정 & 클라우드 세이브 패널
+    const user = getFirebaseUser() || firebaseUser;
+    const isGoogle = Boolean(user && !user.isAnonymous);
+    const cloudPanel = createEl('div', 'cloud-panel');
+    const cloudHeader = createEl('div', 'cloud-header-row');
+    cloudHeader.appendChild(createEl('h3', 'card-title', '☁️ 클라우드 계정 & 동기화'));
+
+    let badgeLabel = '⏳ 연결 중...';
+    let badgeClass = 'cloud-badge';
+    if (user) {
+        if (isGoogle) {
+            const labelName = user.displayName || user.email || 'Google 계정';
+            badgeLabel = `🔵 ${labelName}`;
+            badgeClass = 'cloud-badge google';
+        } else {
+            badgeLabel = `👤 게스트 (${user.uid.slice(0, 6)})`;
+            badgeClass = 'cloud-badge guest';
+        }
+    } else if (firebaseAuthError) {
+        badgeLabel = '⚠️ 오프라인';
+    }
+    cloudHeader.appendChild(createEl('span', badgeClass, badgeLabel));
+    cloudPanel.appendChild(cloudHeader);
+
+    const syncNoteText = lastCloudSavedAt
+        ? `최근 클라우드 저장: ${new Date(lastCloudSavedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+        : (isGoogle
+            ? 'Google 계정에 내 농막이 안전하게 연동됩니다. (플레이 중 자동 백업)'
+            : '게스트 상태에서도 자동 저장되며, Google 로그인 시 다른 기기에서도 이어서 할 수 있어요.');
+    cloudPanel.appendChild(createEl('p', 'card-desc', syncNoteText));
+
+    const cloudBtns = createEl('div', 'cloud-btn-row');
+    if (!isGoogle) {
+        const googleBtn = createEl('button', 'game-btn card-action-btn bg-blue', '🔐 Google 연동·로그인');
+        googleBtn.type = 'button';
+        googleBtn.addEventListener('click', handleGoogleSignInClick);
+        cloudBtns.appendChild(googleBtn);
+    }
+
+    const cloudSaveBtn = createEl('button', 'game-btn card-action-btn bg-indigo', '☁️ 클라우드 저장');
+    cloudSaveBtn.type = 'button';
+    cloudSaveBtn.addEventListener('click', () => {
+        playClickSound();
+        syncFarmToCloud({ silent: false, force: true });
+    });
+    cloudBtns.appendChild(cloudSaveBtn);
+
+    const cloudLoadBtn = createEl('button', 'game-btn card-action-btn bg-slate', '📥 클라우드 불러오기');
+    cloudLoadBtn.type = 'button';
+    cloudLoadBtn.addEventListener('click', () => {
+        playClickSound();
+        restoreFarmFromCloud({ silentIfEmpty: false, openNeighborDrawer: true });
+    });
+    cloudBtns.appendChild(cloudLoadBtn);
+
+    if (isGoogle) {
+        const signOutBtn = createEl('button', 'game-btn card-action-btn bg-muted', '👤 게스트 전환');
+        signOutBtn.type = 'button';
+        signOutBtn.addEventListener('click', handleGoogleSignOutClick);
+        cloudBtns.appendChild(signOutBtn);
+    }
+
+    cloudPanel.appendChild(cloudBtns);
+    container.appendChild(cloudPanel);
+
+    // 2. 내 농막 실시간 이웃 공개 패널
+    const sharePanel = createEl('div', 'cloud-panel emerald');
+    sharePanel.appendChild(createEl('h3', 'card-title', '🏡 내 농막 이웃에 공개하기'));
+    sharePanel.appendChild(
+        createEl('p', 'card-desc', '내 농막 배치·계절·주인 이름·방명록을 실시간 이웃 목록에 공유하고 품앗이(❤️)를 받아보세요.')
+    );
+
+    const ownerInput = document.createElement('input');
+    ownerInput.type = 'text';
+    ownerInput.maxLength = 20;
+    ownerInput.className = 'guestbook-input';
+    ownerInput.placeholder = '주인 이름 (닉네임, 최대 20자 · 미입력 시 Google 이름/익명 농부)';
+    ownerInput.value =
+        myFarmState.ownerName && myFarmState.ownerName !== '나'
+            ? myFarmState.ownerName
+            : (user && user.displayName ? user.displayName.slice(0, 20) : '');
+    ownerInput.addEventListener('input', (e) => {
+        const val = e.target.value.trim().slice(0, 20);
+        myFarmState.ownerName = val || '나';
+        saveGameData();
+    });
+    sharePanel.appendChild(ownerInput);
+
+    const gbInput = document.createElement('input');
+    gbInput.type = 'text';
+    gbInput.maxLength = 100;
+    gbInput.className = 'guestbook-input';
+    gbInput.placeholder = '이웃에게 남길 한마디 방명록 (선택, 최대 100자)';
+    gbInput.value = neighborGuestbookText;
+    gbInput.addEventListener('input', (e) => {
+        neighborGuestbookText = e.target.value;
+    });
+    sharePanel.appendChild(gbInput);
+
+    const isPublishedMine = Boolean(user && liveNeighbors.some((n) => n.uid === user.uid));
+    const shareBtns = createEl('div', 'cloud-btn-row');
+    const publishBtn = createEl(
+        'button',
+        'game-btn card-action-btn bg-emerald',
+        isPublishedMine ? '🔄 공개 농막 업데이트' : '✨ 내 농막 공개하기'
+    );
+    publishBtn.type = 'button';
+    publishBtn.addEventListener('click', handlePublishNeighbor);
+    shareBtns.appendChild(publishBtn);
+
+    if (isPublishedMine) {
+        const unpubBtn = createEl('button', 'game-btn card-action-btn bg-rose', '🙈 공개 내리기');
+        unpubBtn.type = 'button';
+        unpubBtn.addEventListener('click', handleUnpublishNeighbor);
+        shareBtns.appendChild(unpubBtn);
+    }
+    sharePanel.appendChild(shareBtns);
+    container.appendChild(sharePanel);
+
+    // 3. 내 농막 로컬 데이터 JSON 백업 · 불러오기 카드
+    const jsonCard = createEl('div', 'drawer-card');
     const jsonLeft = createEl('div');
-    jsonLeft.appendChild(createEl('h3', 'card-title', '📦 내 농막 로컬 데이터 (JSON)'));
+    jsonLeft.appendChild(createEl('h3', 'card-title', '📦 내 농막 로컬 백업 (JSON)'));
     jsonLeft.appendChild(
         createEl('p', 'card-desc', '현재 내 농막 상태·배치·골드를 .json 파일로 저장하거나 백업 파일을 불러옵니다.')
     );
@@ -3444,28 +3946,37 @@ function renderNeighborDrawer(container) {
     jsonCard.appendChild(jsonActions);
     container.appendChild(jsonCard);
 
+    // 4. 실시간 Firestore 이웃 농막 섹션
+    const liveSectionRow = createEl('div', 'drawer-section-title');
+    liveSectionRow.appendChild(createEl('span', '', `🌐 실시간 이웃 농막 (${liveNeighbors.length}곳)`));
+    const refreshBtn = createEl('button', 'game-btn garden-mini-btn secondary', liveNeighborsLoading ? '불러오는 중...' : '🔄 새로고침');
+    refreshBtn.type = 'button';
+    refreshBtn.disabled = liveNeighborsLoading;
+    refreshBtn.addEventListener('click', () => {
+        playClickSound();
+        refreshLiveNeighbors({ silent: false });
+    });
+    liveSectionRow.appendChild(refreshBtn);
+    container.appendChild(liveSectionRow);
+
+    if (liveNeighborsLoading && liveNeighbors.length === 0) {
+        container.appendChild(createEl('p', 'card-desc', '⏳ 실시간 이웃 농막을 불러오는 중입니다...'));
+    } else if (liveNeighbors.length === 0) {
+        container.appendChild(createEl('p', 'card-desc', '아직 공개된 실시간 이웃 농막이 없어요. 위에서 첫 번째 이웃이 되어보세요!'));
+    } else {
+        liveNeighbors.forEach((nb) => {
+            const isMine = Boolean(user && nb.uid === user.uid);
+            container.appendChild(renderNeighborCard(nb, isMine));
+        });
+    }
+
+    // 5. 기본 추천 이웃 농막 섹션
+    const defaultSectionRow = createEl('div', 'drawer-section-title');
+    defaultSectionRow.appendChild(createEl('span', '', `🏡 추천 이웃 농막 (${NEIGHBOR_SNAPSHOTS.length}곳)`));
+    container.appendChild(defaultSectionRow);
+
     NEIGHBOR_SNAPSHOTS.forEach((nb) => {
-        const isHere = isVisitingNeighbor && currentNeighbor && currentNeighbor.id === nb.id;
-        const tierInfo = FARM_TIERS.find((t) => t.tier === nb.tier) || FARM_TIERS[0];
-
-        const card = createEl('div', `drawer-card${isHere ? ' active-indigo' : ''}`);
-        const left = createEl('div');
-
-        const titleRow = createEl('div', 'card-title-row');
-        titleRow.appendChild(createEl('span', 'card-badge-indigo', tierInfo.badge));
-        titleRow.appendChild(createEl('h3', 'card-title', nb.farmTitle));
-
-        left.appendChild(titleRow);
-        left.appendChild(createEl('p', 'card-desc', `주인: ${nb.ownerName} · ❤️ ${nb.likes}`));
-        left.appendChild(createEl('p', 'guestbook-quote', `"${nb.guestbook}"`));
-        card.appendChild(left);
-
-        const btn = createEl('button', 'game-btn card-action-btn bg-indigo', isHere ? '구경 중' : '놀러가기');
-        btn.type = 'button';
-        btn.addEventListener('click', () => visitNeighbor(nb.id));
-        card.appendChild(btn);
-
-        container.appendChild(card);
+        container.appendChild(renderNeighborCard(nb, false));
     });
 
     if (isVisitingNeighbor) {
@@ -3480,7 +3991,7 @@ function renderNeighborDrawer(container) {
 }
 
 function visitNeighbor(id) {
-    const nb = NEIGHBOR_SNAPSHOTS.find((n) => n.id === id);
+    const nb = liveNeighbors.find((n) => n.id === id) || NEIGHBOR_SNAPSHOTS.find((n) => n.id === id);
     if (!nb) return;
     isVisitingNeighbor = true;
     currentNeighbor = nb;
@@ -3514,7 +4025,13 @@ function returnHome() {
 function helpNeighborWater() {
     if (!isVisitingNeighbor) return;
     myFarmState.hearts += 10;
-    if (currentNeighbor) currentNeighbor.likes += 1;
+    if (currentNeighbor) {
+        currentNeighbor.likes += 1;
+        if (currentNeighbor.isLive && currentNeighbor.uid && !likedNeighborUids.has(currentNeighbor.uid)) {
+            likedNeighborUids.add(currentNeighbor.uid);
+            incrementNeighborLikes(currentNeighbor.uid).catch(() => {});
+        }
+    }
     playHarvestSound();
     garden.spawnWaterSplashEffect();
     spawnFloatingText('💧 품앗이 완료! +10❤️', window.innerWidth / 2, window.innerHeight * 0.42, '#fb7185');
@@ -4221,6 +4738,7 @@ function initPWA() {
 window.addEventListener('DOMContentLoaded', () => {
     initThree();
     initPWA();
+    setupFirebaseSession();
     animate();
 
     // 1초마다 방치형 자동 수익 정산 (5초마다 자동 저장)
