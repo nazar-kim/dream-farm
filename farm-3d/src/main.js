@@ -464,6 +464,7 @@ let selectedGardenRow = 0; // 0 | 1 | 2
 
 const SAVE_STORAGE_KEY = 'farm3d_save_v1';
 let setupCompleted = false;
+let tutorialCompleted = false;
 let isResettingSave = false;
 let saveTickCounter = 0;
 
@@ -471,6 +472,7 @@ function buildSavePayload() {
     return {
         version: 1,
         setupCompleted,
+        tutorialCompleted,
         savedAt: Date.now(),
         soundEnabled,
         clockPos: clockWidgetPos,
@@ -646,6 +648,7 @@ function applySavePayload(parsed, { resetMissing = false } = {}) {
         );
     }
     setupCompleted = parsed.setupCompleted !== undefined ? Boolean(parsed.setupCompleted) : true;
+    tutorialCompleted = parsed.tutorialCompleted !== undefined ? Boolean(parsed.tutorialCompleted) : setupCompleted;
     return true;
 }
 
@@ -696,7 +699,7 @@ async function importFarmJsonFile(file) {
             parsed && typeof parsed === 'object' && parsed.farmState
                 ? parsed
                 : (parsed && typeof parsed === 'object' && typeof parsed.farmTitle === 'string' && typeof parsed.tier === 'number'
-                    ? { farmState: parsed, setupCompleted: true }
+                    ? { farmState: parsed, setupCompleted: true, tutorialCompleted: true }
                     : null);
 
         if (!applySavePayload(normalized, { resetMissing: true })) {
@@ -708,6 +711,7 @@ async function importFarmJsonFile(file) {
         currentNeighbor = null;
         activeViewState = myFarmState;
         setupCompleted = true;
+        tutorialCompleted = true;
         if (gamePhase === 'setup') {
             gamePhase = 'playing';
             isInitialPlacement = false;
@@ -720,7 +724,6 @@ async function importFarmJsonFile(file) {
         applySeason(myFarmState.season, { silent: true });
         garden.setGardenRows(myFarmState.gardenRows, { resetChangedRows: false });
         garden.rebuildFarmVisuals(activeViewState, env.getTimeState().currentTimeValue);
-        document.getElementById('btn-sound').textContent = soundEnabled ? '🔊' : '🔇';
         if (isClockMode) {
             applyClockWidgetPosition();
             updateClockDisplay(env.getTimeState().currentTimeValue);
@@ -866,13 +869,12 @@ function initThree() {
     updateControlsHintText();
     window.addEventListener('resize', onWindowResize);
 
-    document.getElementById('btn-sound').textContent = soundEnabled ? '🔊' : '🔇';
     updateTimeButtonsUI();
     updateHUD();
     initTitleScreen(Boolean(loaded && setupCompleted));
 }
 
-const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.1';
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.2';
 
 function initTitleScreen(hasSavedFarm) {
     isTitleScreen = true;
@@ -892,7 +894,7 @@ function initTitleScreen(hasSavedFarm) {
     if (hasSavedFarm) {
         const tierInfo = FARM_TIERS.find((t) => t.tier === myFarmState.tier) || FARM_TIERS[0];
         if (saveBadge) {
-            saveBadge.textContent = `🏡 ${myFarmState.farmTitle} · ${tierInfo.badge} · 🪙 ${Math.floor(myFarmState.gold).toLocaleString()}`;
+            saveBadge.textContent = `🏡 ${myFarmState.farmTitle} · ${tierInfo.badge} · 🪙 ${formatGoldDisplay(myFarmState.gold)}`;
             saveBadge.classList.remove('hidden');
         }
         startBtn.textContent = '🏡 농막으로 들어가기';
@@ -1546,12 +1548,22 @@ function calculateIncomePerSec(state) {
     return income;
 }
 
+function formatGoldDisplay(amount) {
+    const val = Math.floor(Number(amount) || 0);
+    if (val >= 100000) {
+        const tenths = Math.floor(val / 1000);
+        const text = (tenths / 10).toFixed(1).replace(/\.0$/, '');
+        return `${text}만`;
+    }
+    return val.toLocaleString();
+}
+
 function updateHUD() {
-    const tierInfo = FARM_TIERS.find((t) => t.tier === activeViewState.tier) || FARM_TIERS[0];
     document.getElementById('farm-title').textContent = activeViewState.farmTitle;
-    document.getElementById('farm-tier-badge').textContent = tierInfo.badge;
     document.getElementById('income-rate').textContent = String(calculateIncomePerSec(activeViewState));
-    document.getElementById('gold-display').textContent = Math.floor(myFarmState.gold).toLocaleString();
+    const goldEl = document.getElementById('gold-display');
+    goldEl.textContent = formatGoldDisplay(myFarmState.gold);
+    goldEl.title = `${Math.floor(myFarmState.gold).toLocaleString()}원`;
     document.getElementById('heart-display').textContent = myFarmState.hearts.toLocaleString();
 
     const seasonBtn = document.getElementById('btn-season');
@@ -1667,11 +1679,57 @@ function handleToggleAutoCycle() {
     showToast(isAuto ? '🔄 낮·노을·밤 자동 흐름이 켜졌습니다!' : '⏸️ 자동 시간 흐름이 멈췄습니다.');
 }
 
-function toggleSound() {
-    soundEnabled = !soundEnabled;
-    document.getElementById('btn-sound').textContent = soundEnabled ? '🔊' : '🔇';
-    if (soundEnabled) playClickSound();
-    saveGameData();
+const DEV_MODE_PASSCODE = '1206';
+let isDevModeUnlocked = false;
+let farmTitleTapCount = 0;
+let farmTitleTapTimer = null;
+
+function openDevAuthModal() {
+    const modal = document.getElementById('dev-auth-modal');
+    const input = document.getElementById('input-dev-passcode');
+    const errEl = document.getElementById('dev-auth-error');
+    if (!modal || !input) return;
+    if (errEl) errEl.classList.add('hidden');
+    input.value = '';
+    modal.classList.remove('hidden');
+    setTimeout(() => input.focus(), 40);
+}
+
+function closeDevAuthModal() {
+    const modal = document.getElementById('dev-auth-modal');
+    if (modal) modal.classList.add('hidden');
+}
+
+function openTutorialModal() {
+    const modal = document.getElementById('tutorial-modal');
+    if (modal) modal.classList.remove('hidden');
+}
+
+function closeTutorialModal() {
+    const modal = document.getElementById('tutorial-modal');
+    if (modal) modal.classList.add('hidden');
+    if (!tutorialCompleted) {
+        tutorialCompleted = true;
+        saveGameData();
+    }
+}
+
+function submitDevAuthModal() {
+    const input = document.getElementById('input-dev-passcode');
+    const errEl = document.getElementById('dev-auth-error');
+    if (!input) return;
+    if (input.value.trim() === DEV_MODE_PASSCODE) {
+        isDevModeUnlocked = true;
+        closeDevAuthModal();
+        const devBtn = document.getElementById('btn-dev-gold');
+        if (devBtn) devBtn.classList.remove('hidden');
+        playBuildSound();
+        showToast('🛠️ 개발자 모드가 활성화되었습니다!');
+    } else {
+        playClickSound();
+        if (errEl) errEl.classList.remove('hidden');
+        input.select();
+    }
 }
 
 /* --- 안전한 DOM 생성 헬퍼 --- */
@@ -2334,6 +2392,9 @@ function confirmPlacement() {
         setupCompleted = true;
         gamePhase = 'playing';
         showToast(`🏡 [${myFarmState.farmTitle}] 농막 생활이 시작되었습니다!`);
+        if (!tutorialCompleted) {
+            openTutorialModal();
+        }
     } else {
         setupCompleted = true;
         gamePhase = 'playing';
@@ -3155,7 +3216,6 @@ function setupUIEvents() {
     document.getElementById('btn-time-sunset').addEventListener('click', () => handleSetTimeMode('sunset'));
     document.getElementById('btn-time-night').addEventListener('click', () => handleSetTimeMode('night'));
     document.getElementById('btn-time-auto').addEventListener('click', handleToggleAutoCycle);
-    document.getElementById('btn-sound').addEventListener('click', toggleSound);
     document.getElementById('btn-clock').addEventListener('click', () => setClockMode(true));
     document.getElementById('btn-reset-view').addEventListener('click', () => resetCameraView());
     document.getElementById('btn-exit-clock').addEventListener('click', () => setClockMode(false));
@@ -3181,7 +3241,52 @@ function setupUIEvents() {
             showToast('🌙 시계 모드 화면 꺼짐 방지를 껐어요');
         }
     });
+    document.getElementById('farm-name-card').addEventListener('click', () => {
+        farmTitleTapCount += 1;
+        if (farmTitleTapTimer) clearTimeout(farmTitleTapTimer);
+        farmTitleTapTimer = setTimeout(() => {
+            farmTitleTapCount = 0;
+        }, 2500);
+
+        if (farmTitleTapCount >= 5) {
+            farmTitleTapCount = 0;
+            clearTimeout(farmTitleTapTimer);
+            if (isDevModeUnlocked) {
+                document.getElementById('btn-dev-gold').classList.remove('hidden');
+                showToast('🛠️ 개발자 모드가 이미 활성화되어 있어요!');
+            } else {
+                playClickSound();
+                openDevAuthModal();
+            }
+        }
+    });
+    document.getElementById('btn-dev-auth-submit').addEventListener('click', submitDevAuthModal);
+    document.getElementById('btn-dev-auth-cancel').addEventListener('click', () => {
+        playClickSound();
+        closeDevAuthModal();
+    });
+    document.getElementById('btn-tutorial-close').addEventListener('click', () => {
+        playClickSound();
+        closeTutorialModal();
+    });
+    document.getElementById('tutorial-modal').addEventListener('click', (e) => {
+        if (e.target && e.target.id === 'tutorial-modal') {
+            closeTutorialModal();
+        }
+    });
+    document.getElementById('dev-auth-modal').addEventListener('click', (e) => {
+        if (e.target && e.target.id === 'dev-auth-modal') {
+            closeDevAuthModal();
+        }
+    });
+    document.getElementById('input-dev-passcode').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            submitDevAuthModal();
+        }
+    });
     document.getElementById('btn-dev-gold').addEventListener('click', () => {
+        if (!isDevModeUnlocked) return;
         myFarmState.gold += 2000;
         playHarvestSound();
         updateHUD();
@@ -3317,6 +3422,16 @@ function setupUIEvents() {
     window.addEventListener('keydown', (e) => {
         const tag = (document.activeElement && document.activeElement.tagName) || '';
         const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+        const tutorialModal = document.getElementById('tutorial-modal');
+        if (e.key === 'Escape' && tutorialModal && !tutorialModal.classList.contains('hidden')) {
+            closeTutorialModal();
+            return;
+        }
+        const devAuthModal = document.getElementById('dev-auth-modal');
+        if (e.key === 'Escape' && devAuthModal && !devAuthModal.classList.contains('hidden')) {
+            closeDevAuthModal();
+            return;
+        }
         if (e.key === 'Escape' && isClockMode) {
             setClockMode(false);
             return;

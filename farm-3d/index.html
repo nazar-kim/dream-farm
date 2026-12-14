@@ -120,18 +120,15 @@
             flex-wrap: wrap;
         }
         .farm-card {
-            border-radius: 16px;
-            padding: 8px 14px;
+            border-radius: 14px;
+            padding: 7px 12px;
             display: flex;
             align-items: center;
-            gap: 10px;
-        }
-        .farm-badge-icon {
-            font-size: 1.35rem;
-            line-height: 1;
+            min-width: 0;
         }
         .farm-meta {
-            line-height: 1.25;
+            line-height: 1.2;
+            min-width: 0;
         }
         .farm-title-row {
             display: flex;
@@ -140,21 +137,19 @@
         }
         #farm-title {
             margin: 0;
-            font-size: 1rem;
-            letter-spacing: 0.02em;
-        }
-        .tier-badge {
-            font-size: 11px;
-            font-weight: 700;
-            padding: 2px 8px;
-            border-radius: 9999px;
-            background: #10b981;
-            color: #ffffff;
+            font-size: 0.88rem;
+            letter-spacing: 0.01em;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .farm-subtitle {
             margin: 2px 0 0;
             font-size: 11px;
             opacity: 0.78;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .currency-card {
             border-radius: 16px;
@@ -1319,6 +1314,34 @@
         }
 
         @media (max-width: 640px) {
+            .hud-header {
+                padding: 8px 10px;
+                gap: 6px;
+            }
+            .hud-row { gap: 6px; }
+            .hud-group-primary {
+                width: 100%;
+                flex-wrap: nowrap;
+                justify-content: space-between;
+                gap: 6px;
+            }
+            .farm-card {
+                padding: 6px 10px;
+                border-radius: 12px;
+                flex: 1 1 auto;
+                min-width: 0;
+            }
+            #farm-title { font-size: 0.78rem; }
+            .farm-subtitle { font-size: 10px; }
+            .currency-card {
+                padding: 6px 10px;
+                border-radius: 12px;
+                gap: 8px;
+                font-size: 0.78rem;
+                flex-shrink: 0;
+            }
+            .currency-val { font-size: 0.84rem; }
+            .divider-v { height: 13px; }
             .clock-face { padding: 18px 26px 16px; min-width: 230px; }
             .time-label { display: none; }
             .neighbor-sub { display: none; }
@@ -1329,6 +1352,83 @@
                 font-size: 0.75rem;
                 padding: 8px 4px;
             }
+        }
+        .dev-auth-modal {
+            max-width: 340px;
+        }
+        .dev-auth-error {
+            margin: 6px 0 0;
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: #ef4444;
+        }
+        .dev-auth-actions {
+            display: flex;
+            gap: 8px;
+            margin-top: 14px;
+        }
+        .dev-auth-cancel-btn {
+            flex: 1;
+            padding: 11px 12px;
+            border-radius: 14px;
+            background: rgba(100, 116, 139, 0.2);
+            font-size: 0.92rem;
+            font-weight: 700;
+        }
+        .dev-auth-submit-btn {
+            flex: 1.3;
+            padding: 11px 12px;
+            border-radius: 14px;
+            background: linear-gradient(180deg, #f59e0b, #d97706);
+            color: #ffffff;
+            font-size: 0.95rem;
+        }
+        .tutorial-modal {
+            max-width: 440px;
+            max-height: 86vh;
+            overflow-y: auto;
+        }
+        .tutorial-highlight {
+            border-radius: 14px;
+            padding: 12px 14px;
+            background: rgba(16, 185, 129, 0.12);
+            border: 1px solid rgba(16, 185, 129, 0.28);
+            margin-bottom: 12px;
+        }
+        body.dark-mode .tutorial-highlight {
+            background: rgba(251, 191, 36, 0.12);
+            border-color: rgba(251, 191, 36, 0.28);
+        }
+        .tutorial-box-title {
+            margin: 0 0 5px;
+            font-size: 0.92rem;
+            font-weight: 700;
+            color: #047857;
+        }
+        body.dark-mode .tutorial-box-title {
+            color: #fde68a;
+        }
+        .tutorial-box-desc {
+            margin: 0;
+            font-size: 0.81rem;
+            line-height: 1.5;
+            opacity: 0.92;
+        }
+        .tutorial-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin: 0 0 16px;
+        }
+        .tutorial-item {
+            border-radius: 12px;
+            padding: 9px 12px;
+            background: rgba(100, 116, 139, 0.08);
+            font-size: 0.81rem;
+            line-height: 1.48;
+        }
+        body.dark-mode .tutorial-item {
+            background: rgba(255, 255, 255, 0.06);
         }
     </style>
 </head>
@@ -1343,13 +1443,11 @@
     <header class="hud-header">
         <div class="hud-row">
             <!-- 좌측: 농막 이름 및 재화 -->
-            <div class="hud-group">
-                <div class="glass-panel farm-card">
-                    <span id="farm-badge-icon" class="farm-badge-icon">🏡</span>
+            <div class="hud-group hud-group-primary">
+                <div id="farm-name-card" class="glass-panel farm-card">
                     <div class="farm-meta">
                         <div class="farm-title-row">
                             <h1 id="farm-title" class="font-game">나의 힐링 농막</h1>
-                            <span id="farm-tier-badge" class="tier-badge">Lv.1</span>
                         </div>
                         <p id="farm-subtitle" class="farm-subtitle">초당 방치 수익 +<span id="income-rate">10</span>원</p>
                     </div>
@@ -1389,16 +1487,13 @@
                     </button>
                 </div>
 
-                <button id="btn-sound" type="button" class="glass-panel sound-btn" title="효과음 켜기/끄기">
-                    🔊
-                </button>
                 <button id="btn-clock" type="button" class="glass-panel sound-btn" title="시계 모드 (상·하단 UI 숨기고 시계 표시)">
                     🕰️
                 </button>
                 <button id="btn-reset-view" type="button" class="glass-panel sound-btn" title="시점 중앙 초기화 (단축키: R)">
                     🎯
                 </button>
-                <button id="btn-dev-gold" type="button" class="glass-panel dev-btn" title="개발자 테스트: 골드 +2,000원">
+                <button id="btn-dev-gold" type="button" class="glass-panel dev-btn hidden" title="개발자 테스트: 골드 +2,000원">
                     🛠️ +2,000
                 </button>
             </div>
@@ -1486,7 +1581,7 @@
 
             <button id="btn-open-deco" type="button" class="game-btn action-btn btn-deco font-game">
                 <span>⛺</span>
-                <span>마당 꾸미기</span>
+                <span>꾸미기</span>
             </button>
 
             <button id="btn-open-neighbor" type="button" class="game-btn action-btn btn-neighbor font-game">
@@ -1533,7 +1628,7 @@
             <button id="btn-install-pwa" type="button" class="game-btn title-install-btn hidden">
                 📲 앱으로 설치하기 (PWA)
             </button>
-            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.1.1</div>
+            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.1.2</div>
         </div>
     </div>
 
@@ -1567,6 +1662,58 @@
 
             <button id="btn-go-place" type="button" class="game-btn primary-modal-btn font-game">
                 📍 농막 배치하기 →
+            </button>
+        </div>
+    </div>
+
+    <!-- 개발자 모드 비밀번호 확인 모달 -->
+    <div id="dev-auth-modal" class="center-modal-backdrop hidden">
+        <div class="glass-panel center-modal dev-auth-modal">
+            <h2 class="modal-title font-game">🛠️ 개발자 모드 인증</h2>
+            <p class="modal-desc">개발자 테스트 버튼을 활성화하려면 비밀번호를 입력하세요.</p>
+            <div>
+                <label class="field-label" for="input-dev-passcode">비밀번호</label>
+                <input id="input-dev-passcode" type="password" inputmode="numeric" class="text-input" maxlength="10" autocomplete="off" placeholder="비밀번호 입력">
+                <p id="dev-auth-error" class="dev-auth-error hidden">비밀번호가 올바르지 않습니다.</p>
+            </div>
+            <div class="dev-auth-actions">
+                <button id="btn-dev-auth-cancel" type="button" class="game-btn dev-auth-cancel-btn">취소</button>
+                <button id="btn-dev-auth-submit" type="button" class="game-btn dev-auth-submit-btn font-game">확인</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 첫 시작 튜토리얼 모달 -->
+    <div id="tutorial-modal" class="center-modal-backdrop hidden">
+        <div class="glass-panel center-modal tutorial-modal">
+            <h2 class="modal-title font-game">🌿 농막 생활 가이드</h2>
+            <p class="modal-desc">나만의 3D 농막에 오신 걸 환영해요! 시작 전 핵심 기능을 10초만 살펴보세요.</p>
+
+            <div class="tutorial-highlight">
+                <p class="tutorial-box-title">🕰️ 배경 어울림 시계 모드 (탁상시계)</p>
+                <p class="tutorial-box-desc">
+                    상단 우측의 <strong>🕰️ 버튼</strong>을 누르면 모든 메뉴가 숨겨지고 감성 시계가 나타납니다.<br>
+                    시계를 <strong>드래그</strong>해 원하는 위치로 옮길 수 있으며(더블클릭 시 원위치), 하단의 <strong>🔆 켜짐유지</strong>로 화면 꺼짐 방지도 켤 수 있어요.
+                </p>
+            </div>
+
+            <div class="tutorial-list">
+                <div class="tutorial-item">
+                    <strong>🌱 작물 재배 &amp; 수확</strong><br>
+                    다 자란 작물을 <strong>탭/클릭</strong>하거나 <strong>모두 수확</strong>으로 골드를 모으세요. <strong>텃밭 세팅</strong>에서 계절에 맞는 작물을 심으면 수익과 속도가 올라갑니다.
+                </div>
+                <div class="tutorial-item">
+                    <strong>🏡 농막 확장 &amp; 꾸미기</strong><br>
+                    <strong>농막 확장</strong>으로 마당과 건물을 키우고, <strong>색상·배치 / 꾸미기</strong>에서 조명·바닥타일·고양이밥 등 소품을 원하는 자리에 놓아보세요.
+                </div>
+                <div class="tutorial-item">
+                    <strong>👆 화면 조작 안내</strong><br>
+                    평소엔 <strong>1손가락(좌클릭) 드래그</strong>로 회전하고 <strong>2손가락(우클릭·방향키)</strong>으로 이동·확대합니다. 배치 모드에서는 1손가락으로 물건만 옮길 수 있어요!
+                </div>
+            </div>
+
+            <button id="btn-tutorial-close" type="button" class="game-btn primary-modal-btn font-game">
+                ✨ 좋아요, 농막 생활 시작!
             </button>
         </div>
     </div>
