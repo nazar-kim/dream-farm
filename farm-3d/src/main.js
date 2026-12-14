@@ -872,6 +872,8 @@ function initThree() {
     initTitleScreen(Boolean(loaded && setupCompleted));
 }
 
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0';
+
 function initTitleScreen(hasSavedFarm) {
     isTitleScreen = true;
     gamePhase = 'title';
@@ -880,6 +882,10 @@ function initTitleScreen(hasSavedFarm) {
     const titleScreen = document.getElementById('title-screen');
     const saveBadge = document.getElementById('title-save-badge');
     const startBtn = document.getElementById('btn-title-start');
+    const creditEl = document.getElementById('title-credit');
+    if (creditEl) {
+        creditEl.textContent = `Developed by Nazar The Studio · v${APP_VERSION}`;
+    }
     if (!titleScreen || !startBtn) return;
 
     titleScreen.classList.remove('hidden');
