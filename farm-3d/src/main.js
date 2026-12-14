@@ -863,6 +863,7 @@ function initThree() {
     setupInputEvents(renderer.domElement);
     setupUIEvents();
     initSetupModal();
+    updateControlsHintText();
     window.addEventListener('resize', onWindowResize);
 
     document.getElementById('btn-sound').textContent = soundEnabled ? '🔊' : '🔇';
@@ -927,6 +928,61 @@ function onWindowResize() {
 /* =====================================================================
    4. 360도 카메라 오비트 & 작물 Raycasting 입력 처리
 ===================================================================== */
+const CONTROLS_HINT_PC = '👆 좌드래그: 360° 회전 · ✋ 우드래그/방향키: 이동 · 🤏 휠: 확대 · 🎯 R: 시점 초기화';
+const CONTROLS_HINT_TOUCH = '👆 1손가락: 탭 수확·드래그 배치 · ✌️ 2손가락: 이동·확대·비틀어 회전 · 🎯 시점 초기화';
+
+let lastTouchTime = 0;
+let lastInputWasTouch = isPrimaryTouchDevice();
+
+function isPrimaryTouchDevice() {
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    const fine = window.matchMedia('(pointer: fine)').matches;
+    return coarse || (!fine && (navigator.maxTouchPoints || 0) > 0);
+}
+
+function isTouchInputActive() {
+    return lastInputWasTouch;
+}
+
+function normalizeAngleDelta(delta) {
+    let d = delta;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+}
+
+function raycastGroundPoint(dom, clientX, clientY, outVec) {
+    const rect = dom.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    return Boolean(raycaster.ray.intersectPlane(groundPlane, outVec));
+}
+
+function getSelectedPlacementPos() {
+    if (!placementTarget) return null;
+    if (placementTarget === 'tile') {
+        const tile = getSelectedTile();
+        return tile ? tile.pos : null;
+    }
+    if (placementTarget === 'light') {
+        const light = getSelectedLight();
+        return light ? light.pos : null;
+    }
+    const tr = getTargetTransform(placementTarget);
+    return tr ? tr.pos : null;
+}
+
+function updateControlsHintText() {
+    const el = document.getElementById('controls-hint-text');
+    if (!el) return;
+    const nextText = isTouchInputActive() ? CONTROLS_HINT_TOUCH : CONTROLS_HINT_PC;
+    if (el.textContent !== nextText) {
+        el.textContent = nextText;
+    }
+}
+
 let hintHidden = false;
 function hideHintOnce() {
     if (hintHidden) return;
@@ -982,7 +1038,67 @@ function resetCameraView({ silent = false } = {}) {
 function setupInputEvents(dom) {
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
 
+    const touchState = {
+        mode: 'none', // 'none' | 'single' | 'multi'
+        hadMultiTouch: false,
+        downX: 0,
+        downY: 0,
+        dragActive: false,
+        dragHasGroundStart: false,
+        dragObjStartX: 0,
+        dragObjStartZ: 0,
+        dragTouchGroundStartX: 0,
+        dragTouchGroundStartZ: 0,
+        pinchStartDist: 0,
+        pinchStartRadius: 20,
+        prevMidX: 0,
+        prevMidY: 0,
+        startAngle: 0,
+        prevAngle: 0,
+        twistActive: false
+    };
+    const touchGroundTemp = new THREE.Vector3();
+
+    const initTwoFingerState = (touches) => {
+        const t0 = touches[0];
+        const t1 = touches[1];
+        touchState.mode = 'multi';
+        touchState.hadMultiTouch = true;
+        touchState.dragActive = false;
+        touchState.pinchStartDist = Math.max(10, Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY));
+        touchState.pinchStartRadius = camControl.targetRadius;
+        touchState.prevMidX = (t0.clientX + t1.clientX) / 2;
+        touchState.prevMidY = (t0.clientY + t1.clientY) / 2;
+        const angle = Math.atan2(t1.clientY - t0.clientY, t1.clientX - t0.clientX);
+        touchState.startAngle = angle;
+        touchState.prevAngle = angle;
+        touchState.twistActive = false;
+    };
+
+    const resetTouchState = () => {
+        touchState.mode = 'none';
+        touchState.hadMultiTouch = false;
+        touchState.downX = 0;
+        touchState.downY = 0;
+        touchState.dragActive = false;
+        touchState.dragHasGroundStart = false;
+        touchState.dragObjStartX = 0;
+        touchState.dragObjStartZ = 0;
+        touchState.dragTouchGroundStartX = 0;
+        touchState.dragTouchGroundStartZ = 0;
+        touchState.pinchStartDist = 0;
+        touchState.prevMidX = 0;
+        touchState.prevMidY = 0;
+        touchState.startAngle = 0;
+        touchState.prevAngle = 0;
+        touchState.twistActive = false;
+    };
+
     dom.addEventListener('mousedown', (e) => {
+        if (performance.now() - lastTouchTime < 650) return;
+        lastInputWasTouch = false;
+        updateControlsHintText();
+
         if (e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey)) {
             camControl.dragMode = 'pan';
         } else if (e.button === 0) {
@@ -998,17 +1114,19 @@ function setupInputEvents(dom) {
     });
 
     dom.addEventListener('mousemove', (e) => {
+        if (performance.now() - lastTouchTime < 650) return;
+        if (lastInputWasTouch) {
+            lastInputWasTouch = false;
+            updateControlsHintText();
+        }
         if (gamePhase !== 'placing' || !isFollowingCursor || camControl.isDragging) return;
-        const rect = dom.getBoundingClientRect();
-        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-        raycaster.setFromCamera(pointer, camera);
-        if (raycaster.ray.intersectPlane(groundPlane, groundHitPoint)) {
+        if (raycastGroundPoint(dom, e.clientX, e.clientY, groundHitPoint)) {
             movePlacementTargetTo(groundHitPoint.x, groundHitPoint.z, { silent: true });
         }
     });
 
     window.addEventListener('mousemove', (e) => {
+        if (performance.now() - lastTouchTime < 650) return;
         if (!camControl.isDragging) return;
         const dx = e.clientX - camControl.prevX;
         const dy = e.clientY - camControl.prevY;
@@ -1024,13 +1142,14 @@ function setupInputEvents(dom) {
     });
 
     window.addEventListener('mouseup', (e) => {
+        if (performance.now() - lastTouchTime < 650) return;
         if (!camControl.isDragging) return;
         const wasOrbit = camControl.dragMode === 'orbit';
         camControl.isDragging = false;
         camControl.dragMode = null;
         const moveDist = Math.hypot(e.clientX - camControl.downX, e.clientY - camControl.downY);
         if (wasOrbit && moveDist < 8) {
-            handleSceneTap(e.clientX, e.clientY);
+            handleSceneTap(e.clientX, e.clientY, { isTouch: false });
         }
     });
 
@@ -1043,66 +1162,170 @@ function setupInputEvents(dom) {
     }, { passive: false });
 
     dom.addEventListener('touchstart', (e) => {
+        lastTouchTime = performance.now();
+        lastInputWasTouch = true;
+        updateControlsHintText();
+        if (isTitleScreen) return;
+        e.preventDefault();
+
+        camControl.isDragging = false;
+        camControl.dragMode = null;
+
         if (e.touches.length === 1) {
-            camControl.isDragging = true;
-            camControl.dragMode = 'orbit';
-            camControl.prevX = e.touches[0].clientX;
-            camControl.prevY = e.touches[0].clientY;
-            camControl.downX = e.touches[0].clientX;
-            camControl.downY = e.touches[0].clientY;
+            if (touchState.hadMultiTouch) return;
+            const t = e.touches[0];
+            touchState.mode = 'single';
+            touchState.downX = t.clientX;
+            touchState.downY = t.clientY;
+            touchState.dragActive = false;
+            touchState.dragHasGroundStart = false;
+
+            if (gamePhase === 'placing' && raycastGroundPoint(dom, t.clientX, t.clientY, touchGroundTemp)) {
+                touchState.dragTouchGroundStartX = touchGroundTemp.x;
+                touchState.dragTouchGroundStartZ = touchGroundTemp.z;
+                touchState.dragHasGroundStart = true;
+                const selPos = getSelectedPlacementPos();
+                if (selPos) {
+                    touchState.dragObjStartX = selPos.x;
+                    touchState.dragObjStartZ = selPos.z;
+                }
+            }
         } else if (e.touches.length === 2) {
-            camControl.isDragging = false;
-            camControl.dragMode = null;
-            camControl.pinchStartDist = Math.hypot(
-                e.touches[0].clientX - e.touches[1].clientX,
-                e.touches[0].clientY - e.touches[1].clientY
-            );
-            camControl.pinchStartRadius = camControl.targetRadius;
-            camControl.pinchPrevMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-            camControl.pinchPrevMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+            initTwoFingerState(e.touches);
+        } else if (e.touches.length > 2) {
+            touchState.hadMultiTouch = true;
+            touchState.mode = 'none';
+            touchState.dragActive = false;
+            touchState.pinchStartDist = 0;
+            touchState.twistActive = false;
         }
     }, { passive: false });
 
     dom.addEventListener('touchmove', (e) => {
+        lastTouchTime = performance.now();
+        if (isTitleScreen) return;
         e.preventDefault();
-        if (e.touches.length === 1 && camControl.isDragging) {
-            const dx = e.touches[0].clientX - camControl.prevX;
-            const dy = e.touches[0].clientY - camControl.prevY;
-            camControl.targetTheta -= dx * 0.0085;
-            camControl.targetPhi = Math.max(camControl.minPhi, Math.min(camControl.maxPhi, camControl.targetPhi - dy * 0.007));
-            camControl.prevX = e.touches[0].clientX;
-            camControl.prevY = e.touches[0].clientY;
-            hideHintOnce();
-        } else if (e.touches.length === 2 && camControl.pinchStartDist > 0) {
-            const dist = Math.hypot(
-                e.touches[0].clientX - e.touches[1].clientX,
-                e.touches[0].clientY - e.touches[1].clientY
-            );
-            const scale = camControl.pinchStartDist / dist;
+
+        // 1손가락: 일반 모드에서는 카메라 회전 완전 차단, 배치 모드에서는 트랙패드식 상대 드래그 이동만 허용
+        if (e.touches.length === 1 && touchState.mode === 'single' && !touchState.hadMultiTouch) {
+            if (gamePhase !== 'placing') return;
+
+            const t = e.touches[0];
+            const moveDist = Math.hypot(t.clientX - touchState.downX, t.clientY - touchState.downY);
+
+            if (!touchState.dragActive && moveDist >= 8) {
+                if (!getSelectedPlacementPos() && touchState.dragHasGroundStart) {
+                    const picked = pickPlacementObjectAt(
+                        touchState.dragTouchGroundStartX,
+                        touchState.dragTouchGroundStartZ,
+                        { isTouch: true }
+                    );
+                    if (picked) {
+                        if (picked.kind === 'tile') {
+                            selectedTileIndex = picked.index;
+                        } else if (picked.kind === 'light') {
+                            selectedLightIndex = picked.index;
+                        }
+                        placementTarget = picked.kind;
+                        isFollowingCursor = false;
+                        updatePlacementUI();
+                        const selPos = getSelectedPlacementPos();
+                        if (selPos) {
+                            touchState.dragObjStartX = selPos.x;
+                            touchState.dragObjStartZ = selPos.z;
+                        }
+                    }
+                }
+                if (getSelectedPlacementPos() && touchState.dragHasGroundStart) {
+                    touchState.dragActive = true;
+                }
+            }
+
+            if (touchState.dragActive && touchState.dragHasGroundStart) {
+                if (raycastGroundPoint(dom, t.clientX, t.clientY, touchGroundTemp)) {
+                    const rawX = touchState.dragObjStartX + (touchGroundTemp.x - touchState.dragTouchGroundStartX);
+                    const rawZ = touchState.dragObjStartZ + (touchGroundTemp.z - touchState.dragTouchGroundStartZ);
+                    movePlacementTargetTo(rawX, rawZ, { silent: true });
+                    hideHintOnce();
+                }
+            }
+            return;
+        }
+
+        // 2손가락: 핀치(줌) + 중심점 드래그(횡이동) + 트위스트(회전)
+        if (e.touches.length === 2 && touchState.mode === 'multi' && touchState.pinchStartDist > 0) {
+            const t0 = e.touches[0];
+            const t1 = e.touches[1];
+
+            const dist = Math.max(10, Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY));
+            const scale = touchState.pinchStartDist / dist;
             camControl.targetRadius = Math.max(
                 camControl.minRadius,
-                Math.min(camControl.maxRadius, camControl.pinchStartRadius * scale)
+                Math.min(camControl.maxRadius, touchState.pinchStartRadius * scale)
             );
-            const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-            const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-            panCameraByScreenDelta(midX - camControl.pinchPrevMidX, midY - camControl.pinchPrevMidY, 0.002);
-            camControl.pinchPrevMidX = midX;
-            camControl.pinchPrevMidY = midY;
+
+            const midX = (t0.clientX + t1.clientX) / 2;
+            const midY = (t0.clientY + t1.clientY) / 2;
+            panCameraByScreenDelta(midX - touchState.prevMidX, midY - touchState.prevMidY, 0.0022);
+            touchState.prevMidX = midX;
+            touchState.prevMidY = midY;
+
+            const angle = Math.atan2(t1.clientY - t0.clientY, t1.clientX - t0.clientX);
+            if (!touchState.twistActive) {
+                const totalTwist = normalizeAngleDelta(angle - touchState.startAngle);
+                if (Math.abs(totalTwist) >= 0.14) {
+                    touchState.twistActive = true;
+                    touchState.prevAngle = angle;
+                }
+            }
+            if (touchState.twistActive) {
+                const dAngle = normalizeAngleDelta(angle - touchState.prevAngle);
+                camControl.targetTheta += dAngle * 1.15;
+                touchState.prevAngle = angle;
+            }
+
             hideHintOnce();
         }
     }, { passive: false });
 
     dom.addEventListener('touchend', (e) => {
-        if (camControl.isDragging && e.changedTouches.length === 1) {
+        lastTouchTime = performance.now();
+
+        if (!isTitleScreen && touchState.mode === 'single' && !touchState.hadMultiTouch && e.changedTouches.length === 1) {
             const touch = e.changedTouches[0];
-            const moveDist = Math.hypot(touch.clientX - camControl.downX, touch.clientY - camControl.downY);
-            if (moveDist < 12) {
-                handleSceneTap(touch.clientX, touch.clientY);
+            if (touchState.dragActive) {
+                isFollowingCursor = false;
+                const check = isPlacementValid();
+                updatePlacementUI();
+                if (check.valid) {
+                    playClickSound();
+                } else {
+                    showToast(check.reason);
+                }
+            } else {
+                const moveDist = Math.hypot(touch.clientX - touchState.downX, touch.clientY - touchState.downY);
+                if (moveDist < 14) {
+                    handleSceneTap(touch.clientX, touch.clientY, { isTouch: true });
+                }
             }
         }
-        camControl.isDragging = false;
-        camControl.dragMode = null;
-        if (e.touches.length < 2) camControl.pinchStartDist = 0;
+
+        if (e.touches.length === 0) {
+            resetTouchState();
+        } else if (e.touches.length === 1) {
+            touchState.mode = 'none';
+            touchState.hadMultiTouch = true;
+            touchState.dragActive = false;
+            touchState.pinchStartDist = 0;
+            touchState.twistActive = false;
+        } else if (e.touches.length === 2) {
+            initTwoFingerState(e.touches);
+        }
+    });
+
+    dom.addEventListener('touchcancel', () => {
+        lastTouchTime = performance.now();
+        resetTouchState();
     });
 }
 
@@ -1113,13 +1336,17 @@ function isPointInsideRect(px, pz, centerPos, extents, margin = 0.25) {
     );
 }
 
-function pickPlacementObjectAt(gx, gz) {
-    const nearLightIdx = findLightIndexNear(gx, gz, 0.72);
+function pickPlacementObjectAt(gx, gz, { isTouch = false } = {}) {
+    const smallPickRadius = isTouch ? 1.05 : 0.72;
+    const decoMargin = isTouch ? 0.45 : 0.22;
+    const buildingMargin = isTouch ? 0.35 : 0.2;
+
+    const nearLightIdx = findLightIndexNear(gx, gz, smallPickRadius);
     if (nearLightIdx >= 0) {
         return { kind: 'light', index: nearLightIdx, label: '💡 조명' };
     }
 
-    const nearTileIdx = findTileIndexNear(gx, gz, 0.72);
+    const nearTileIdx = findTileIndexNear(gx, gz, smallPickRadius);
     if (nearTileIdx >= 0) {
         return { kind: 'tile', index: nearTileIdx, label: '🪨 바닥 타일' };
     }
@@ -1128,34 +1355,78 @@ function pickPlacementObjectAt(gx, gz) {
         if (!myFarmState.decorations[id]) continue;
         const tr = getTargetTransform(id);
         const ext = getRectHalfExtents(id, tr.rot);
-        if (isPointInsideRect(gx, gz, tr.pos, ext, 0.22)) {
+        if (isPointInsideRect(gx, gz, tr.pos, ext, decoMargin)) {
             return { kind: id, label: meta.label };
         }
     }
 
-    if (!placementTarget) {
+    if (!placementTarget || isTouch) {
         const gExt = getRectHalfExtents('garden', myFarmState.gardenRot);
-        if (isPointInsideRect(gx, gz, myFarmState.gardenPos, gExt, 0.2)) {
+        if (isPointInsideRect(gx, gz, myFarmState.gardenPos, gExt, buildingMargin)) {
             return { kind: 'garden', label: '🌱 텃밭' };
         }
         const cExt = getRectHalfExtents('cabin', myFarmState.cabinRot);
-        if (isPointInsideRect(gx, gz, myFarmState.cabinPos, cExt, 0.2)) {
+        if (isPointInsideRect(gx, gz, myFarmState.cabinPos, cExt, buildingMargin)) {
             return { kind: 'cabin', label: '🏡 농막' };
         }
     }
     return null;
 }
 
-function handleSceneTap(clientX, clientY) {
+function handleSceneTap(clientX, clientY, { isTouch = false } = {}) {
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
     raycaster.setFromCamera(pointer, camera);
 
-    // 배치 모드: 이동 중이면 내려놓고, 대기/고정 중이면 맵 위 오브젝트를 직접 클릭해 집어 이동
+    // 배치 모드: 터치(대상 전환 탭 + 빈 곳 탭 이동) / PC(커서 이동 후 클릭 고정)
     if (gamePhase === 'placing') {
         if (!raycaster.ray.intersectPlane(groundPlane, groundHitPoint)) return;
+
+        if (isTouch) {
+            const picked = pickPlacementObjectAt(groundHitPoint.x, groundHitPoint.z, { isTouch: true });
+            const isSameSelection = Boolean(picked) && picked.kind === placementTarget && (
+                (picked.kind === 'tile' && picked.index === selectedTileIndex) ||
+                (picked.kind === 'light' && picked.index === selectedLightIndex) ||
+                (picked.kind !== 'tile' && picked.kind !== 'light')
+            );
+
+            if (picked && !isSameSelection) {
+                if (picked.kind === 'tile') {
+                    selectedTileIndex = picked.index;
+                } else if (picked.kind === 'light') {
+                    selectedLightIndex = picked.index;
+                }
+                placementTarget = picked.kind;
+                isFollowingCursor = false;
+                playClickSound();
+                updatePlacementUI();
+                showToast(`${picked.label} 선택! 1손가락 드래그 또는 빈 곳 탭으로 이동하세요.`);
+                return;
+            }
+
+            if (!placementTarget) {
+                showToast('👆 위 버튼(농막 · 텃밭 · 조명)을 누르거나 맵의 소품·타일을 탭하세요!');
+                return;
+            }
+            if (placementTarget === 'light' && !getSelectedLight()) {
+                showToast('먼저 하단 버튼으로 조명을 추가해주세요!');
+                return;
+            }
+            if (placementTarget === 'tile' && !getSelectedTile()) {
+                showToast('이동할 바닥 타일이 없어요!');
+                return;
+            }
+
+            isFollowingCursor = false;
+            movePlacementTargetTo(groundHitPoint.x, groundHitPoint.z, { silent: false });
+            const check = isPlacementValid();
+            if (!check.valid) {
+                showToast(check.reason);
+            }
+            return;
+        }
 
         if (isFollowingCursor && placementTarget) {
             movePlacementTargetTo(groundHitPoint.x, groundHitPoint.z, { silent: true });
@@ -1842,12 +2113,18 @@ function updatePlacementUI() {
     const titleEl = document.getElementById('placement-title');
     if (titleEl) {
         if (!placementTarget) {
-            titleEl.textContent = '👆 버튼을 누르거나 맵의 소품·타일을 직접 클릭해 이동하세요!';
+            titleEl.textContent = isTouchInputActive()
+                ? '👆 버튼을 누르거나 맵의 소품·타일을 탭해 선택하세요!'
+                : '👆 버튼을 누르거나 맵의 소품·타일을 직접 클릭해 이동하세요!';
         } else {
             const targetLabel = getPlacementTargetLabel(placementTarget);
-            titleEl.textContent = isFollowingCursor
-                ? `📍 [${targetLabel}] 이동 중 · 클릭하면 고정!`
-                : `📌 [${targetLabel}] 고정됨 · 다른 소품 클릭 또는 빈곳 클릭 이동`;
+            if (isTouchInputActive()) {
+                titleEl.textContent = `📍 [${targetLabel}] 선택됨 · 1손가락 드래그/탭 이동 (2손가락 화면이동)`;
+            } else {
+                titleEl.textContent = isFollowingCursor
+                    ? `📍 [${targetLabel}] 이동 중 · 클릭하면 고정!`
+                    : `📌 [${targetLabel}] 고정됨 · 다른 소품 클릭 또는 빈곳 클릭 이동`;
+            }
         }
     }
     const statusEl = document.getElementById('placement-status');
@@ -1996,15 +2273,20 @@ function enterPlacementMode(initial = false, targetKind = null) {
     isInitialPlacement = initial;
     gamePhase = 'placing';
     placementTarget = targetKind;
-    isFollowingCursor = Boolean(targetKind) && (targetKind !== 'light' || myFarmState.placedLights.length > 0);
+    const isTouch = isTouchInputActive();
+    isFollowingCursor = !isTouch && Boolean(targetKind) && (targetKind !== 'light' || myFarmState.placedLights.length > 0);
 
     document.getElementById('action-footer').classList.add('hidden');
     document.getElementById('placement-bar').classList.remove('hidden');
     updatePlacementUI();
     showToast(
         placementTarget
-            ? '📍 마우스를 움직여 위치를 정하고, 클릭해 고정한 뒤 확정하세요!'
-            : '👆 농막·텃밭·조명 버튼을 누르거나 맵의 소품·타일을 직접 클릭하세요!'
+            ? (isTouch
+                ? '📍 1손가락 드래그·빈곳 탭으로 이동하고 2손가락으로 시점을 조절하세요!'
+                : '📍 마우스를 움직여 위치를 정하고, 클릭해 고정한 뒤 확정하세요!')
+            : (isTouch
+                ? '👆 농막·텃밭·조명 버튼을 누르거나 맵의 소품·타일을 탭해 선택하세요!'
+                : '👆 농막·텃밭·조명 버튼을 누르거나 맵의 소품·타일을 직접 클릭하세요!')
     );
 }
 
@@ -2881,19 +3163,19 @@ function setupUIEvents() {
     document.getElementById('btn-place-cabin').addEventListener('click', () => {
         playClickSound();
         placementTarget = 'cabin';
-        isFollowingCursor = true;
+        isFollowingCursor = !isTouchInputActive();
         updatePlacementUI();
     });
     document.getElementById('btn-place-garden').addEventListener('click', () => {
         playClickSound();
         placementTarget = 'garden';
-        isFollowingCursor = true;
+        isFollowingCursor = !isTouchInputActive();
         updatePlacementUI();
     });
     document.getElementById('btn-place-light').addEventListener('click', () => {
         playClickSound();
         placementTarget = 'light';
-        isFollowingCursor = myFarmState.placedLights.length > 0;
+        isFollowingCursor = !isTouchInputActive() && myFarmState.placedLights.length > 0;
         updatePlacementUI();
     });
     document.getElementById('btn-tile-prev').addEventListener('click', () => {
