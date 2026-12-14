@@ -897,7 +897,7 @@ function initThree() {
     initTitleScreen(Boolean(loaded && setupCompleted));
 }
 
-const APP_VERSION = PKG_VERSION || '1.1.10';
+const APP_VERSION = PKG_VERSION || '1.1.11';
 
 function initTitleScreen(hasSavedFarm) {
     isTitleScreen = true;
@@ -2993,33 +2993,37 @@ function renderCustomDrawer(container) {
         container.appendChild(moveBtn);
 
         // 5. 저장 데이터 초기화 버튼 (2단계 클릭 안전 확인)
-        let resetArmed = false;
-        let resetTimer = null;
-        const resetBtn = createEl('button', 'game-btn full-return-btn bg-rose', '🗑️ 저장 데이터 초기화 (새로 시작)');
-        resetBtn.type = 'button';
-        resetBtn.addEventListener('click', () => {
-            playClickSound();
-            if (!resetArmed) {
-                resetArmed = true;
-                resetBtn.textContent = '⚠️ 정말 초기화할까요? (다시 클릭)';
-                resetTimer = setTimeout(() => {
-                    resetArmed = false;
-                    resetBtn.textContent = '🗑️ 저장 데이터 초기화 (새로 시작)';
-                }, 3500);
-                return;
-            }
-            if (resetTimer) clearTimeout(resetTimer);
-            isResettingSave = true;
-            window.removeEventListener('beforeunload', saveGameData);
-            try {
-                localStorage.removeItem(SAVE_STORAGE_KEY);
-            } catch {
-                // 무시
-            }
-            window.location.reload();
-        });
-        container.appendChild(resetBtn);
+        container.appendChild(createSaveResetButton());
     }
+}
+
+function createSaveResetButton() {
+    let resetArmed = false;
+    let resetTimer = null;
+    const resetBtn = createEl('button', 'game-btn full-return-btn bg-rose', '🗑️ 저장 데이터 초기화 (새로 시작)');
+    resetBtn.type = 'button';
+    resetBtn.addEventListener('click', () => {
+        playClickSound();
+        if (!resetArmed) {
+            resetArmed = true;
+            resetBtn.textContent = '⚠️ 정말 초기화할까요? (다시 클릭)';
+            resetTimer = setTimeout(() => {
+                resetArmed = false;
+                resetBtn.textContent = '🗑️ 저장 데이터 초기화 (새로 시작)';
+            }, 3500);
+            return;
+        }
+        if (resetTimer) clearTimeout(resetTimer);
+        isResettingSave = true;
+        window.removeEventListener('beforeunload', saveGameData);
+        try {
+            localStorage.removeItem(SAVE_STORAGE_KEY);
+        } catch {
+            // 무시
+        }
+        window.location.reload();
+    });
+    return resetBtn;
 }
 
 function closeDrawer() {
@@ -3394,6 +3398,7 @@ function toggleDeco(id) {
 
 function renderNeighborDrawer(container) {
     container.replaceChildren();
+    container.appendChild(createSaveResetButton());
     container.appendChild(
         createEl(
             'p',
