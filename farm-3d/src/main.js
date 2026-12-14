@@ -3222,8 +3222,58 @@ document.addEventListener('visibilitychange', () => {
     }
 });
 
+function initPWA() {
+    const installBtn = document.getElementById('btn-install-pwa');
+    let deferredInstallPrompt = null;
+
+    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        if (installBtn && !isStandalone) {
+            installBtn.classList.remove('hidden');
+        }
+    });
+
+    if (installBtn) {
+        installBtn.addEventListener('click', async () => {
+            if (!deferredInstallPrompt) return;
+            playClickSound();
+            deferredInstallPrompt.prompt();
+            const choice = await deferredInstallPrompt.userChoice;
+            deferredInstallPrompt = null;
+            if (choice && choice.outcome === 'accepted') {
+                installBtn.classList.add('hidden');
+            }
+        });
+    }
+
+    window.addEventListener('appinstalled', () => {
+        deferredInstallPrompt = null;
+        if (installBtn) installBtn.classList.add('hidden');
+        showToast('📲 앱이 설치되었습니다! 홈 화면에서 바로 실행해 보세요.');
+    });
+
+    const isSwSupported = 'serviceWorker' in navigator;
+    const isSecureHost = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+    if (isSwSupported && isSecureHost) {
+        const registerSW = () => {
+            navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err) => {
+                console.warn('Service Worker 등록 건너뜀:', err);
+            });
+        };
+        if (document.readyState === 'complete') {
+            registerSW();
+        } else {
+            window.addEventListener('load', registerSW, { once: true });
+        }
+    }
+}
+
 window.addEventListener('DOMContentLoaded', () => {
     initThree();
+    initPWA();
     animate();
 
     // 1초마다 방치형 자동 수익 정산 (5초마다 자동 저장)

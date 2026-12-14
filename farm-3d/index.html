@@ -4,6 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="author" content="Nazar The Studio">
+    <meta name="theme-color" content="#2f855a">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="머무름 농막">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="icon" type="image/png" sizes="64x64" href="./icons/favicon-64.png">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
     <!-- TODO(security): 프로덕션 배포 시 서버 HTTP 응답 헤더로 X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Permissions-Policy, nonce 기반 CSP를 함께 설정하세요. -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; worker-src 'self' blob:; object-src 'none'; base-uri 'self';">
     <title>꿈꾸던 농막이 되었나요 - 머무름 | Nazar The Studio</title>
@@ -1141,6 +1150,20 @@
             font-size: 1.05rem;
             letter-spacing: 0.02em;
         }
+        .title-install-btn {
+            width: 100%;
+            padding: 10px 16px;
+            border-radius: 14px;
+            background: rgba(15, 23, 42, 0.08);
+            border: 1px solid rgba(100, 116, 139, 0.25);
+            color: inherit;
+            font-size: 0.88rem;
+            font-weight: 700;
+        }
+        body.dark-mode .title-install-btn {
+            background: rgba(255, 255, 255, 0.1);
+            border-color: rgba(255, 255, 255, 0.2);
+        }
         .title-credit {
             margin-top: 10px;
             font-size: 0.74rem;
@@ -1503,6 +1526,9 @@
             <div id="title-save-badge" class="title-save-badge hidden">🏡 나의 농막</div>
             <button id="btn-title-start" type="button" class="game-btn title-start-btn font-game">
                 🌱 나만의 농막 시작하기
+            </button>
+            <button id="btn-install-pwa" type="button" class="game-btn title-install-btn hidden">
+                📲 앱으로 설치하기 (PWA)
             </button>
             <div class="title-credit">Developed by Nazar The Studio</div>
         </div>
