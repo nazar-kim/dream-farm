@@ -1,0 +1,1559 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="author" content="Nazar The Studio">
+    <!-- TODO(security): 프로덕션 배포 시 서버 HTTP 응답 헤더로 X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Permissions-Policy, nonce 기반 CSP를 함께 설정하세요. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; worker-src 'self' blob:; object-src 'none'; base-uri 'self';">
+    <title>꿈꾸던 농막이 되었나요 - 머무름 | Nazar The Studio</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', system-ui, -apple-system, sans-serif;
+            background-color: #1a202c;
+            color: #0f172a;
+            touch-action: none;
+        }
+        body.dark-mode {
+            color: #f8fafc;
+        }
+        .font-game {
+            font-family: 'Jua', 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, sans-serif;
+            font-weight: 700;
+        }
+        .hidden {
+            display: none !important;
+        }
+
+        /* 3D 캔버스 */
+        #canvas-container {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            cursor: grab;
+        }
+        canvas:active {
+            cursor: grabbing;
+        }
+
+        /* 유리질감 패널 & 버튼 */
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.86);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.7);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+            transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
+        }
+        body.dark-mode .glass-panel {
+            background: rgba(20, 27, 45, 0.82);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            color: #f8fafc;
+        }
+        .game-btn {
+            border: none;
+            cursor: pointer;
+            transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.15s ease, background-color 0.2s ease;
+            box-shadow: 0 4px 0 rgba(0, 0, 0, 0.18);
+            color: inherit;
+        }
+        .game-btn:active {
+            transform: translateY(3px) scale(0.97);
+            box-shadow: 0 1px 0 rgba(0, 0, 0, 0.18);
+        }
+
+        /* 상단 HUD */
+        .hud-header {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 20;
+            padding: 12px 16px;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .hud-row {
+            max-width: 1024px;
+            width: 100%;
+            margin: 0 auto;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .hud-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            pointer-events: auto;
+            flex-wrap: wrap;
+        }
+        .farm-card {
+            border-radius: 16px;
+            padding: 8px 14px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .farm-badge-icon {
+            font-size: 1.35rem;
+            line-height: 1;
+        }
+        .farm-meta {
+            line-height: 1.25;
+        }
+        .farm-title-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        #farm-title {
+            margin: 0;
+            font-size: 1rem;
+            letter-spacing: 0.02em;
+        }
+        .tier-badge {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 9999px;
+            background: #10b981;
+            color: #ffffff;
+        }
+        .farm-subtitle {
+            margin: 2px 0 0;
+            font-size: 11px;
+            opacity: 0.78;
+        }
+        .currency-card {
+            border-radius: 16px;
+            padding: 8px 14px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 0.9rem;
+            font-weight: 700;
+        }
+        .currency-item {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .currency-gold {
+            color: #f59e0b;
+        }
+        .currency-heart {
+            color: #f43f5e;
+        }
+        .currency-val {
+            font-size: 1rem;
+        }
+        .divider-v {
+            width: 1px;
+            height: 16px;
+            background: currentColor;
+            opacity: 0.2;
+        }
+
+        /* 시간/사운드 컨트롤 */
+        .time-group {
+            border-radius: 16px;
+            padding: 4px;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .time-btn {
+            border: none;
+            background: transparent;
+            color: inherit;
+            cursor: pointer;
+            padding: 6px 10px;
+            border-radius: 12px;
+            font-size: 0.82rem;
+            font-weight: 700;
+            opacity: 0.7;
+            transition: opacity 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+        }
+        .time-btn:hover {
+            opacity: 1;
+        }
+        .time-btn.active-day {
+            background: #0ea5e9;
+            color: #ffffff;
+            opacity: 1;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+        }
+        .time-btn.active-sunset {
+            background: #f97316;
+            color: #ffffff;
+            opacity: 1;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+        }
+        .time-btn.active-night {
+            background: #4f46e5;
+            color: #ffffff;
+            opacity: 1;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+        }
+        .time-btn-auto {
+            border-left: 1px solid rgba(100, 116, 139, 0.25);
+            margin-left: 2px;
+        }
+        .time-btn.active-auto {
+            background: #10b981;
+            color: #ffffff;
+            opacity: 1;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+        }
+        .sound-btn {
+            border-radius: 16px;
+            padding: 9px 11px;
+            font-size: 1rem;
+            cursor: pointer;
+            line-height: 1;
+            transition: transform 0.15s ease;
+        }
+        .sound-btn:hover {
+            transform: scale(1.05);
+        }
+        .dev-btn {
+            border-radius: 16px;
+            padding: 8px 11px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            cursor: pointer;
+            line-height: 1.15;
+            color: #d97706;
+            transition: transform 0.15s ease;
+        }
+        body.dark-mode .dev-btn {
+            color: #fbbf24;
+        }
+        .dev-btn:hover {
+            transform: scale(1.05);
+        }
+        .season-btn {
+            border-radius: 16px;
+            padding: 8px 12px;
+            font-size: 0.82rem;
+            font-weight: 700;
+            cursor: pointer;
+            line-height: 1.15;
+            transition: transform 0.15s ease;
+        }
+        .season-btn:hover {
+            transform: scale(1.05);
+        }
+
+        /* 이웃 방문 배너 */
+        #neighbor-banner {
+            max-width: 580px;
+            width: 100%;
+            margin: 0 auto;
+            pointer-events: auto;
+            border-radius: 16px;
+            padding: 8px 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            border: 2px solid #818cf8;
+        }
+        .neighbor-info {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.85rem;
+        }
+        .neighbor-owner {
+            font-weight: 700;
+            color: #4f46e5;
+        }
+        body.dark-mode .neighbor-owner {
+            color: #a5b4fc;
+        }
+        .neighbor-sub {
+            font-size: 0.75rem;
+            opacity: 0.75;
+            margin-left: 4px;
+        }
+        .neighbor-actions {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .btn-water {
+            background: #0ea5e9;
+            color: #ffffff;
+            font-size: 0.75rem;
+            font-weight: 700;
+            padding: 6px 12px;
+            border-radius: 12px;
+        }
+        .btn-home {
+            background: #334155;
+            color: #ffffff;
+            font-size: 0.75rem;
+            font-weight: 700;
+            padding: 6px 12px;
+            border-radius: 12px;
+        }
+
+        /* 조작 안내 힌트 */
+        #controls-hint {
+            position: fixed;
+            bottom: 94px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            pointer-events: none;
+            transition: opacity 0.5s ease;
+        }
+        .hint-pill {
+            background: rgba(0, 0, 0, 0.48);
+            backdrop-filter: blur(4px);
+            color: rgba(255, 255, 255, 0.95);
+            font-size: 12px;
+            padding: 6px 14px;
+            border-radius: 9999px;
+            white-space: nowrap;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+        }
+
+        /* 하단 액션 바 */
+        .action-footer {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            z-index: 20;
+            padding: 12px 16px;
+            pointer-events: none;
+        }
+        .action-bar {
+            max-width: 780px;
+            margin: 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            pointer-events: auto;
+        }
+        .action-btn {
+            flex: 1;
+            max-width: 145px;
+            color: #ffffff;
+            border-radius: 16px;
+            padding: 10px 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            font-size: 0.95rem;
+        }
+        .btn-harvest { background: linear-gradient(180deg, #34d399, #059669); }
+        .btn-garden { background: linear-gradient(180deg, #4ade80, #16a34a); }
+        .btn-upgrade { background: linear-gradient(180deg, #fbbf24, #d97706); }
+        .btn-custom { background: linear-gradient(180deg, #38bdf8, #0284c7); }
+        .btn-deco { background: linear-gradient(180deg, #fb7185, #e11d48); }
+        .btn-neighbor { background: linear-gradient(180deg, #818cf8, #4f46e5); }
+
+        /* 시작 이름 짓기 모달 */
+        .center-modal-backdrop {
+            position: fixed;
+            inset: 0;
+            z-index: 60;
+            background: rgba(15, 23, 42, 0.48);
+            backdrop-filter: blur(4px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+        }
+        .center-modal {
+            width: 100%;
+            max-width: 440px;
+            border-radius: 24px;
+            padding: 22px 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+        .modal-title {
+            margin: 0;
+            font-size: 1.3rem;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .modal-desc {
+            margin: 0;
+            font-size: 0.84rem;
+            opacity: 0.82;
+            line-height: 1.45;
+        }
+        .field-label {
+            display: block;
+            font-size: 0.8rem;
+            font-weight: 700;
+            margin-bottom: 6px;
+            opacity: 0.9;
+        }
+        .name-input-row {
+            display: flex;
+            gap: 8px;
+        }
+        .text-input {
+            flex: 1;
+            min-width: 0;
+            padding: 10px 12px;
+            border-radius: 12px;
+            border: 1px solid rgba(100, 116, 139, 0.35);
+            background: rgba(255, 255, 255, 0.9);
+            color: #0f172a;
+            font-size: 0.95rem;
+            font-weight: 700;
+            outline: none;
+        }
+        body.dark-mode .text-input {
+            background: rgba(15, 23, 42, 0.85);
+            color: #f8fafc;
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+        .text-input:focus {
+            border-color: #10b981;
+            box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+        }
+        .random-btn {
+            padding: 10px 12px;
+            border-radius: 12px;
+            background: #6366f1;
+            color: #ffffff;
+            font-size: 0.82rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .primary-modal-btn {
+            width: 100%;
+            padding: 12px 16px;
+            border-radius: 14px;
+            background: linear-gradient(180deg, #34d399, #059669);
+            color: #ffffff;
+            font-size: 1rem;
+            font-weight: 700;
+        }
+
+        /* 색상 팔레트 UI */
+        .color-section {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .swatch-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+        }
+        .swatch-btn {
+            width: 28px;
+            height: 28px;
+            border-radius: 9999px;
+            border: 2px solid rgba(255, 255, 255, 0.85);
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+            cursor: pointer;
+            transition: transform 0.12s ease, box-shadow 0.12s ease;
+        }
+        .swatch-btn:hover {
+            transform: scale(1.1);
+        }
+        .swatch-btn.selected {
+            box-shadow: 0 0 0 3px #10b981;
+            transform: scale(1.1);
+        }
+        .color-picker-wrap {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+        .color-input {
+            width: 34px;
+            height: 28px;
+            padding: 0;
+            border: none;
+            border-radius: 8px;
+            background: transparent;
+            cursor: pointer;
+        }
+
+        /* 농막/텃밭 배치 모드 플로팅 컨트롤 바 */
+        #placement-bar {
+            position: fixed;
+            bottom: 14px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 25;
+            width: calc(100% - 24px);
+            max-width: 600px;
+            border-radius: 20px;
+            padding: 12px 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            pointer-events: auto;
+        }
+        .placement-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .placement-title {
+            font-size: 0.92rem;
+            font-weight: 700;
+        }
+        .placement-status {
+            font-size: 0.78rem;
+            font-weight: 700;
+            padding: 3px 10px;
+            border-radius: 9999px;
+            background: rgba(16, 185, 129, 0.16);
+            color: #059669;
+        }
+        body.dark-mode .placement-status {
+            color: #34d399;
+        }
+        .placement-status.invalid {
+            background: rgba(239, 68, 68, 0.18);
+            color: #dc2626;
+        }
+        body.dark-mode .placement-status.invalid {
+            color: #f87171;
+        }
+        .placement-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .placement-targets {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .placement-tile-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            flex-wrap: wrap;
+            padding: 6px 8px;
+            border-radius: 12px;
+            background: rgba(15, 23, 42, 0.12);
+        }
+        .tile-nav-btn {
+            padding: 6px 10px;
+            border-radius: 10px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: #ffffff;
+            background: #334155;
+        }
+        .tile-index-label {
+            font-size: 0.8rem;
+            font-weight: 700;
+            padding: 0 6px;
+        }
+        .tile-buy-btn {
+            padding: 6px 11px;
+            border-radius: 10px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: #ffffff;
+            background: #f43f5e;
+        }
+        .tile-buy-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .place-btn {
+            flex: 1;
+            min-width: 92px;
+            padding: 9px 10px;
+            border-radius: 12px;
+            font-size: 0.84rem;
+            font-weight: 700;
+            color: #ffffff;
+            background: #475569;
+        }
+        .place-btn.active {
+            background: #0ea5e9;
+            box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.45);
+        }
+        .place-btn-confirm {
+            flex: 1.5;
+            min-width: 140px;
+            background: linear-gradient(180deg, #34d399, #059669);
+        }
+        .place-btn-confirm:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        /* 토스트 & 떠오르는 텍스트 */
+        #toast-container {
+            position: fixed;
+            top: 82px;
+            left: 50%;
+            z-index: 50;
+            pointer-events: none;
+            width: 100%;
+            max-width: 384px;
+            padding: 0 16px;
+        }
+        @keyframes slideDownFade {
+            0% { opacity: 0; transform: translate(-50%, -16px); }
+            15% { opacity: 1; transform: translate(-50%, 0); }
+            85% { opacity: 1; transform: translate(-50%, 0); }
+            100% { opacity: 0; transform: translate(-50%, -10px); }
+        }
+        .toast-msg {
+            background: rgba(15, 23, 42, 0.9);
+            color: #ffffff;
+            font-size: 0.85rem;
+            font-weight: 500;
+            padding: 10px 16px;
+            border-radius: 16px;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.25);
+            text-align: center;
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            animation: slideDownFade 2.6s ease-in-out forwards;
+        }
+        @keyframes floatUpFade {
+            0% { opacity: 1; transform: translate(-50%, 0) scale(0.8); }
+            20% { opacity: 1; transform: translate(-50%, -18px) scale(1.15); }
+            100% { opacity: 0; transform: translate(-50%, -65px) scale(1); }
+        }
+        .floating-text {
+            position: fixed;
+            pointer-events: none;
+            z-index: 50;
+            font-size: 1.25rem;
+            font-weight: 700;
+            text-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
+            animation: floatUpFade 1.1s ease-out forwards;
+        }
+
+        /* 슬라이드 업 드로어 */
+        #drawer-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.35);
+            backdrop-filter: blur(2px);
+            z-index: 30;
+        }
+        #drawer-panel {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            z-index: 40;
+            padding: 14px;
+            pointer-events: none;
+            transform: translateY(100%);
+            transition: transform 0.3s ease-out;
+        }
+        #drawer-panel.open {
+            transform: translateY(0);
+        }
+        .drawer-box {
+            max-width: 512px;
+            margin: 0 auto;
+            border-radius: 24px;
+            padding: 18px;
+            pointer-events: auto;
+            max-height: 72vh;
+            display: flex;
+            flex-direction: column;
+        }
+        .drawer-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 12px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid rgba(100, 116, 139, 0.2);
+        }
+        #drawer-title {
+            margin: 0;
+            font-size: 1.2rem;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .drawer-close-btn {
+            width: 32px;
+            height: 32px;
+            border-radius: 9999px;
+            border: none;
+            background: rgba(0, 0, 0, 0.1);
+            color: inherit;
+            cursor: pointer;
+            font-weight: 700;
+            font-size: 0.9rem;
+        }
+        body.dark-mode .drawer-close-btn {
+            background: rgba(255, 255, 255, 0.14);
+        }
+        #drawer-content {
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding-bottom: 4px;
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+        #drawer-content::-webkit-scrollbar {
+            display: none;
+        }
+        .drawer-tabs {
+            display: flex;
+            gap: 6px;
+            margin-bottom: 4px;
+        }
+        .drawer-tab-btn {
+            flex: 1;
+            padding: 8px 10px;
+            border-radius: 12px;
+            border: 1px solid rgba(100, 116, 139, 0.25);
+            background: rgba(148, 163, 184, 0.14);
+            color: inherit;
+            font-size: 0.84rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background-color 0.2s ease, color 0.2s ease;
+        }
+        .drawer-tab-btn.active {
+            background: #f43f5e;
+            border-color: #f43f5e;
+            color: #ffffff;
+        }
+        .drawer-tab-btn.active-light {
+            background: #f59e0b;
+            border-color: #f59e0b;
+            color: #ffffff;
+        }
+        /* 텃밭 세팅 드로어 */
+        .garden-season-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+            padding: 10px 12px;
+            border-radius: 14px;
+            background: rgba(16, 185, 129, 0.12);
+            border: 1px solid rgba(16, 185, 129, 0.35);
+        }
+        .garden-season-actions {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+        .garden-mini-btn {
+            padding: 6px 10px;
+            border-radius: 10px;
+            font-size: 0.76rem;
+            font-weight: 700;
+            color: #ffffff;
+            background: #10b981;
+        }
+        .garden-mini-btn.secondary {
+            background: #475569;
+        }
+        .garden-row-tabs {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+        }
+        .garden-row-btn {
+            padding: 8px 6px;
+            border-radius: 12px;
+            border: 1px solid rgba(100, 116, 139, 0.25);
+            background: rgba(148, 163, 184, 0.14);
+            color: inherit;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 2px;
+            font-size: 0.76rem;
+            font-weight: 700;
+            transition: background-color 0.15s ease, border-color 0.15s ease;
+        }
+        .garden-row-btn.active {
+            background: rgba(22, 163, 74, 0.2);
+            border-color: #16a34a;
+            box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
+        }
+        .crop-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 8px;
+        }
+        .crop-card {
+            padding: 10px 11px;
+            border-radius: 14px;
+            border: 1px solid rgba(100, 116, 139, 0.24);
+            background: rgba(0, 0, 0, 0.04);
+            color: inherit;
+            cursor: pointer;
+            text-align: left;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            transition: transform 0.12s ease, border-color 0.15s ease;
+        }
+        body.dark-mode .crop-card {
+            background: rgba(255, 255, 255, 0.05);
+        }
+        .crop-card:hover {
+            transform: translateY(-1px);
+        }
+        .crop-card.seasonal {
+            border-color: rgba(245, 158, 11, 0.65);
+            background: rgba(245, 158, 11, 0.1);
+        }
+        .crop-card.selected {
+            border-color: #16a34a;
+            background: rgba(34, 197, 94, 0.16);
+            box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.28);
+        }
+        .crop-card-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+        }
+        .crop-card-name {
+            font-size: 0.88rem;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .crop-card-meta {
+            font-size: 0.74rem;
+            opacity: 0.8;
+        }
+        .season-pill {
+            font-size: 10px;
+            font-weight: 700;
+            padding: 2px 6px;
+            border-radius: 9999px;
+            background: rgba(100, 116, 139, 0.2);
+        }
+        .season-pill.bonus {
+            background: #f59e0b;
+            color: #ffffff;
+        }
+
+        /* 드로어 내부 카드 스타일 */
+        .drawer-card {
+            padding: 13px 14px;
+            border-radius: 16px;
+            border: 1px solid rgba(100, 116, 139, 0.22);
+            background: rgba(0, 0, 0, 0.04);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+        body.dark-mode .drawer-card {
+            background: rgba(255, 255, 255, 0.05);
+        }
+        .drawer-card.active-emerald {
+            border-color: #34d399;
+            background: rgba(16, 185, 129, 0.12);
+        }
+        .drawer-card.active-rose {
+            border-color: rgba(251, 113, 133, 0.65);
+            background: rgba(244, 63, 94, 0.1);
+        }
+        .drawer-card.active-indigo {
+            border-color: #818cf8;
+            background: rgba(99, 102, 241, 0.12);
+        }
+        .card-title-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .card-title {
+            margin: 0;
+            font-size: 0.95rem;
+            font-weight: 700;
+        }
+        .card-desc {
+            margin: 4px 0 0;
+            font-size: 0.78rem;
+            opacity: 0.78;
+        }
+        .card-bonus {
+            margin: 4px 0 0;
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: #059669;
+        }
+        body.dark-mode .card-bonus {
+            color: #34d399;
+        }
+        .card-buff-tag {
+            display: inline-block;
+            margin-top: 4px;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 8px;
+            background: rgba(99, 102, 241, 0.15);
+            color: #4f46e5;
+        }
+        body.dark-mode .card-buff-tag {
+            color: #a5b4fc;
+        }
+        .card-badge-amber {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 9999px;
+            background: #f59e0b;
+            color: #ffffff;
+        }
+        .card-badge-indigo {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 9999px;
+            background: #6366f1;
+            color: #ffffff;
+        }
+        .card-action-btn {
+            flex-shrink: 0;
+            font-size: 0.78rem;
+            font-weight: 700;
+            padding: 8px 13px;
+            border-radius: 12px;
+            color: #ffffff;
+        }
+        .card-actions-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+        }
+        .bg-emerald { background: #10b981; }
+        .bg-slate { background: #475569; }
+        .bg-amber { background: #f59e0b; }
+        .bg-rose { background: #f43f5e; }
+        .bg-indigo { background: #6366f1; }
+        .bg-muted { background: rgba(148, 163, 184, 0.55); opacity: 0.75; }
+        .drawer-notice {
+            font-size: 0.78rem;
+            opacity: 0.85;
+            background: rgba(99, 102, 241, 0.12);
+            padding: 10px 12px;
+            border-radius: 12px;
+            margin: 0;
+        }
+        .drawer-empty {
+            text-align: center;
+            padding: 24px 8px;
+            opacity: 0.8;
+            font-size: 0.9rem;
+        }
+        .deco-left {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+        }
+        .deco-icon {
+            font-size: 1.5rem;
+            line-height: 1.2;
+        }
+        .guestbook-quote {
+            margin: 4px 0 0;
+            font-size: 0.76rem;
+            font-style: italic;
+            opacity: 0.82;
+        }
+        .full-return-btn {
+            width: 100%;
+            margin-top: 6px;
+            padding: 10px;
+            border-radius: 14px;
+            background: #334155;
+            color: #ffffff;
+            font-weight: 700;
+            font-size: 0.88rem;
+        }
+
+        .hud-header,
+        .action-footer,
+        #controls-hint,
+        #placement-bar {
+            transition: opacity 0.35s ease, visibility 0.35s ease;
+        }
+        body.clock-mode .hud-header,
+        body.clock-mode #action-footer,
+        body.clock-mode #controls-hint,
+        body.clock-mode #placement-bar,
+        body.title-mode .hud-header,
+        body.title-mode #action-footer,
+        body.title-mode #controls-hint,
+        body.title-mode #placement-bar {
+            opacity: 0 !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
+        }
+
+        /* 타이틀 화면 오버레이 */
+        .title-screen-backdrop {
+            position: fixed;
+            inset: 0;
+            z-index: 65;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            background: radial-gradient(circle at center, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0.56) 100%);
+            backdrop-filter: blur(2px);
+            -webkit-backdrop-filter: blur(2px);
+            animation: clockFadeIn 0.45s ease;
+        }
+        .title-card {
+            width: 100%;
+            max-width: 470px;
+            padding: 34px 28px 26px;
+            border-radius: 28px;
+            text-align: center;
+            background: rgba(255, 255, 255, 0.84);
+            border: 1px solid rgba(255, 255, 255, 0.78);
+            box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+        }
+        body.dark-mode .title-card {
+            background: rgba(15, 23, 42, 0.76);
+            border-color: rgba(253, 230, 138, 0.26);
+            color: #f8fafc;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(253, 230, 138, 0.16);
+        }
+        .studio-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 12px;
+            border-radius: 9999px;
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            background: rgba(16, 185, 129, 0.14);
+            color: #047857;
+            border: 1px solid rgba(16, 185, 129, 0.28);
+        }
+        body.dark-mode .studio-pill {
+            background: rgba(251, 191, 36, 0.14);
+            color: #fde68a;
+            border-color: rgba(251, 191, 36, 0.3);
+        }
+        .title-main {
+            margin: 6px 0 0;
+            font-size: clamp(1.48rem, 4.5vw, 1.95rem);
+            line-height: 1.25;
+            letter-spacing: -0.01em;
+        }
+        .title-sub {
+            margin: 0;
+            font-size: 1.15rem;
+            color: #059669;
+            letter-spacing: 0.12em;
+        }
+        body.dark-mode .title-sub {
+            color: #fbbf24;
+        }
+        .title-tagline {
+            margin: 4px 0 6px;
+            font-size: 0.85rem;
+            opacity: 0.8;
+            line-height: 1.5;
+        }
+        .title-save-badge {
+            padding: 6px 14px;
+            border-radius: 12px;
+            font-size: 0.8rem;
+            font-weight: 700;
+            background: rgba(15, 23, 42, 0.07);
+            border: 1px solid rgba(100, 116, 139, 0.2);
+        }
+        body.dark-mode .title-save-badge {
+            background: rgba(255, 255, 255, 0.08);
+            border-color: rgba(255, 255, 255, 0.16);
+        }
+        .title-start-btn {
+            margin-top: 8px;
+            width: 100%;
+            padding: 14px 20px;
+            border-radius: 16px;
+            background: linear-gradient(180deg, #34d399, #059669);
+            color: #ffffff;
+            font-size: 1.05rem;
+            letter-spacing: 0.02em;
+        }
+        .title-credit {
+            margin-top: 10px;
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.05em;
+            opacity: 0.68;
+        }
+
+        /* 배경 어울림 시계 오버레이 (기본 상단 25% · 드래그 이동 가능) */
+        .clock-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 25;
+            pointer-events: none;
+            animation: clockFadeIn 0.35s ease;
+        }
+        @keyframes clockFadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+        .clock-widget {
+            position: fixed;
+            left: 50%;
+            top: 25%;
+            transform: translate(-50%, -50%);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            pointer-events: none;
+        }
+        .clock-face {
+            pointer-events: auto;
+            cursor: grab;
+            touch-action: none;
+            padding: 24px 40px 20px;
+            border-radius: 30px;
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            text-align: center;
+            min-width: 280px;
+            max-width: 92vw;
+            transition: background-color 0.8s ease, border-color 0.8s ease, box-shadow 0.8s ease, color 0.8s ease;
+        }
+        .clock-widget.dragging .clock-face {
+            cursor: grabbing;
+            box-shadow: 0 22px 58px rgba(0, 0, 0, 0.32);
+        }
+        .clock-theme-day .clock-face {
+            background: rgba(255, 255, 255, 0.24);
+            border: 1px solid rgba(255, 255, 255, 0.56);
+            color: #ffffff;
+            text-shadow: 0 3px 18px rgba(15, 35, 66, 0.45), 0 1px 3px rgba(15, 35, 66, 0.35);
+            box-shadow: 0 18px 48px rgba(15, 35, 66, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+        }
+        .clock-theme-sunset .clock-face {
+            background: rgba(124, 45, 18, 0.24);
+            border: 1px solid rgba(254, 215, 170, 0.46);
+            color: #fff7ed;
+            text-shadow: 0 3px 18px rgba(67, 20, 7, 0.55);
+            box-shadow: 0 18px 50px rgba(124, 45, 18, 0.24), inset 0 1px 0 rgba(254, 215, 170, 0.35);
+        }
+        .clock-theme-night .clock-face {
+            background: rgba(12, 18, 38, 0.36);
+            border: 1px solid rgba(253, 230, 138, 0.32);
+            color: #fef9c3;
+            text-shadow: 0 0 24px rgba(253, 224, 71, 0.36), 0 3px 14px rgba(0, 0, 0, 0.65);
+            box-shadow: 0 20px 56px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(253, 230, 138, 0.22);
+        }
+        .clock-meta {
+            font-size: 0.85rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            opacity: 0.9;
+        }
+        .clock-date {
+            margin-top: 6px;
+            font-size: 0.98rem;
+            font-weight: 600;
+            letter-spacing: 0.03em;
+            opacity: 0.92;
+        }
+        .clock-time-row {
+            margin-top: 6px;
+            display: flex;
+            align-items: baseline;
+            justify-content: center;
+            gap: 8px;
+            font-variant-numeric: tabular-nums;
+        }
+        .clock-period {
+            font-size: 1.1rem;
+            font-weight: 700;
+            opacity: 0.92;
+        }
+        .clock-digits {
+            font-size: clamp(3.1rem, 9vw, 5.2rem);
+            line-height: 1.05;
+            letter-spacing: 0.03em;
+        }
+        .clock-seconds {
+            font-size: clamp(1.35rem, 3.2vw, 1.9rem);
+            opacity: 0.84;
+            min-width: 2.3ch;
+            text-align: left;
+        }
+        .clock-sec-track {
+            margin: 14px auto 0;
+            width: 160px;
+            height: 3px;
+            border-radius: 9999px;
+            background: rgba(255, 255, 255, 0.24);
+            overflow: hidden;
+        }
+        .clock-sec-bar {
+            width: 0%;
+            height: 100%;
+            border-radius: 9999px;
+            background: currentColor;
+            opacity: 0.85;
+            transition: width 0.2s linear;
+        }
+        .clock-actions {
+            margin-top: 16px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            pointer-events: auto;
+            opacity: 0.48;
+            transition: opacity 0.22s ease;
+        }
+        .clock-actions:hover,
+        .clock-actions:focus-within {
+            opacity: 1;
+        }
+        .clock-pill-btn {
+            border: 1px solid rgba(255, 255, 255, 0.45);
+            background: rgba(15, 23, 42, 0.36);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            color: #ffffff;
+            border-radius: 9999px;
+            padding: 7px 14px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: transform 0.15s ease, background-color 0.2s ease;
+        }
+        .clock-pill-btn:hover {
+            transform: scale(1.04);
+            background: rgba(15, 23, 42, 0.58);
+        }
+
+        @media (max-width: 640px) {
+            .clock-face { padding: 18px 26px 16px; min-width: 230px; }
+            .time-label { display: none; }
+            .neighbor-sub { display: none; }
+            .action-bar { gap: 6px; }
+            .action-btn {
+                flex-direction: column;
+                gap: 2px;
+                font-size: 0.75rem;
+                padding: 8px 4px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- 3D 렌더링 캔버스 컨테이너 -->
+    <div id="canvas-container"></div>
+
+    <!-- 토스트 알림 컨테이너 -->
+    <div id="toast-container"></div>
+
+    <!-- 상단 HUD 영역 -->
+    <header class="hud-header">
+        <div class="hud-row">
+            <!-- 좌측: 농막 이름 및 재화 -->
+            <div class="hud-group">
+                <div class="glass-panel farm-card">
+                    <span id="farm-badge-icon" class="farm-badge-icon">🏡</span>
+                    <div class="farm-meta">
+                        <div class="farm-title-row">
+                            <h1 id="farm-title" class="font-game">나의 힐링 농막</h1>
+                            <span id="farm-tier-badge" class="tier-badge">Lv.1</span>
+                        </div>
+                        <p id="farm-subtitle" class="farm-subtitle">초당 방치 수익 +<span id="income-rate">10</span>원</p>
+                    </div>
+                </div>
+
+                <!-- 골드 & 인심 포인트 -->
+                <div class="glass-panel currency-card">
+                    <div class="currency-item currency-gold">
+                        <span>🪙</span>
+                        <span id="gold-display" class="font-game currency-val">500</span>
+                    </div>
+                    <div class="divider-v"></div>
+                    <div class="currency-item currency-heart" title="이웃집 품앗이로 얻는 인심 포인트">
+                        <span>❤️</span>
+                        <span id="heart-display" class="font-game currency-val">20</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 우측: 계절 + 낮/노을/밤 전환 컨트롤 + 사운드 + 개발자 골드 -->
+            <div class="hud-group">
+                <button id="btn-season" type="button" class="glass-panel season-btn" title="클릭하여 계절 변경 (제철 작물 수익 +50% · 속도 +40%)">
+                    🌸 봄
+                </button>
+                <div class="glass-panel time-group">
+                    <button id="btn-time-day" type="button" class="time-btn active-day" title="낮">
+                        ☀️ <span class="time-label">낮</span>
+                    </button>
+                    <button id="btn-time-sunset" type="button" class="time-btn" title="노을">
+                        🌅 <span class="time-label">노을</span>
+                    </button>
+                    <button id="btn-time-night" type="button" class="time-btn" title="밤">
+                        🌙 <span class="time-label">밤</span>
+                    </button>
+                    <button id="btn-time-auto" type="button" class="time-btn time-btn-auto" title="자동 시간 흐름 켜기/끄기">
+                        🔄
+                    </button>
+                </div>
+
+                <button id="btn-sound" type="button" class="glass-panel sound-btn" title="효과음 켜기/끄기">
+                    🔊
+                </button>
+                <button id="btn-clock" type="button" class="glass-panel sound-btn" title="시계 모드 (상·하단 UI 숨기고 시계 표시)">
+                    🕰️
+                </button>
+                <button id="btn-reset-view" type="button" class="glass-panel sound-btn" title="시점 중앙 초기화 (단축키: R)">
+                    🎯
+                </button>
+                <button id="btn-dev-gold" type="button" class="glass-panel dev-btn" title="개발자 테스트: 골드 +2,000원">
+                    🛠️ +2,000
+                </button>
+            </div>
+        </div>
+
+        <!-- 이웃집 방문 중일 때 표시되는 배너 -->
+        <div id="neighbor-banner" class="hidden glass-panel">
+            <div class="neighbor-info">
+                <span style="font-size: 1.15rem;">👀</span>
+                <div>
+                    <span id="neighbor-owner-name" class="neighbor-owner">이장님</span>네 농막 구경 중
+                    <span class="neighbor-sub">(JSON 스냅샷 미리보기)</span>
+                </div>
+            </div>
+            <div class="neighbor-actions">
+                <button id="btn-help-water" type="button" class="game-btn btn-water">
+                    💧 품앗이 (+10❤️)
+                </button>
+                <button id="btn-return-home" type="button" class="game-btn btn-home">
+                    🏠 내 농막
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- 조작 안내 힌트 -->
+    <div id="controls-hint">
+        <div class="hint-pill">
+            👆 좌드래그: 360° 회전 · ✋ 우드래그/방향키: 이동 · 🤏 휠: 확대 · 🎯 R: 시점 초기화
+        </div>
+    </div>
+
+    <!-- 농막·텃밭 배치 모드 플로팅 컨트롤 바 -->
+    <div id="placement-bar" class="hidden glass-panel">
+        <div class="placement-top">
+            <span id="placement-title" class="placement-title">📍 마우스를 움직여 위치 이동 · 클릭하면 고정!</span>
+            <span id="placement-status" class="placement-status">배치 가능 ✓</span>
+        </div>
+        <div id="placement-target-row" class="placement-targets">
+            <button id="btn-place-cabin" type="button" class="game-btn place-btn">🏡 농막 이동</button>
+            <button id="btn-place-garden" type="button" class="game-btn place-btn">🌱 텃밭 이동</button>
+            <button id="btn-place-light" type="button" class="game-btn place-btn">💡 조명 배치</button>
+        </div>
+        <div id="placement-tile-controls" class="hidden placement-tile-row">
+            <button id="btn-tile-prev" type="button" class="game-btn tile-nav-btn">◀ 이전 타일</button>
+            <span id="tile-index-label" class="tile-index-label">타일 1 / 6</span>
+            <button id="btn-tile-next" type="button" class="game-btn tile-nav-btn">다음 타일 ▶</button>
+            <button id="btn-tile-buy-inline" type="button" class="game-btn tile-buy-btn">+ 🪙 300 타일 추가</button>
+        </div>
+        <div id="placement-light-controls" class="hidden placement-tile-row">
+            <button id="btn-light-prev" type="button" class="game-btn tile-nav-btn">◀ 이전 조명</button>
+            <span id="light-index-label" class="tile-index-label">조명 0 / 0</span>
+            <button id="btn-light-next" type="button" class="game-btn tile-nav-btn">다음 조명 ▶</button>
+            <button id="btn-light-buy-inline" type="button" class="game-btn tile-buy-btn">+ 🪙 350 바닥등 추가</button>
+        </div>
+        <div class="placement-actions">
+            <button id="btn-place-rotate" type="button" class="game-btn place-btn">↻ 90° 회전</button>
+            <button id="btn-place-color" type="button" class="game-btn place-btn">🎨 색깔</button>
+            <button id="btn-confirm-placement" type="button" class="game-btn place-btn place-btn-confirm">✅ 배치 완료</button>
+        </div>
+    </div>
+
+    <!-- 하단 게임 액션 바 -->
+    <footer id="action-footer" class="action-footer hidden">
+        <div class="action-bar">
+            <button id="btn-harvest-all" type="button" class="game-btn action-btn btn-harvest font-game">
+                <span>🧺</span>
+                <span>모두 수확</span>
+            </button>
+
+            <button id="btn-open-garden" type="button" class="game-btn action-btn btn-garden font-game">
+                <span>🌱</span>
+                <span>텃밭 세팅</span>
+            </button>
+
+            <button id="btn-open-upgrade" type="button" class="game-btn action-btn btn-upgrade font-game">
+                <span>🔨</span>
+                <span>농막 확장</span>
+            </button>
+
+            <button id="btn-open-custom" type="button" class="game-btn action-btn btn-custom font-game">
+                <span>🎨</span>
+                <span>색상·배치</span>
+            </button>
+
+            <button id="btn-open-deco" type="button" class="game-btn action-btn btn-deco font-game">
+                <span>⛺</span>
+                <span>마당 꾸미기</span>
+            </button>
+
+            <button id="btn-open-neighbor" type="button" class="game-btn action-btn btn-neighbor font-game">
+                <span>🏘️</span>
+                <span>이웃 구경</span>
+            </button>
+        </div>
+    </footer>
+
+    <!-- 배경 어울림 시계 모드 오버레이 (기본 상단 25% · 드래그 이동) -->
+    <div id="clock-overlay" class="clock-overlay hidden clock-theme-day">
+        <div id="clock-widget" class="clock-widget">
+            <div id="clock-face" class="clock-face" title="드래그해 위치 이동 · 더블클릭 시 기본 위치">
+                <div id="clock-meta" class="clock-meta">🏡 나의 힐링 농막 · 🌸 봄</div>
+                <div id="clock-date" class="clock-date">2026년 12월 14일 월요일</div>
+                <div class="clock-time-row">
+                    <span id="clock-period" class="clock-period">오후</span>
+                    <span id="clock-digits" class="clock-digits font-game">00:00</span>
+                    <span id="clock-seconds" class="clock-seconds font-game">:00</span>
+                </div>
+                <div class="clock-sec-track">
+                    <div id="clock-sec-bar" class="clock-sec-bar"></div>
+                </div>
+            </div>
+            <div class="clock-actions">
+                <button id="btn-clock-format" type="button" class="clock-pill-btn">🕒 24시간제</button>
+                <button id="btn-exit-clock" type="button" class="clock-pill-btn">✕ 시계 끄기 (ESC)</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 타이틀 화면 오버레이 -->
+    <div id="title-screen" class="title-screen-backdrop">
+        <div class="title-card">
+            <span class="studio-pill">✨ Nazar The Studio</span>
+            <h1 class="title-main font-game">꿈꾸던 농막이 되었나요</h1>
+            <p class="title-sub font-game">— 머무름 —</p>
+            <p class="title-tagline">사계절과 낮·밤이 흐르는 작은 3D 힐링 농막</p>
+            <div id="title-save-badge" class="title-save-badge hidden">🏡 나의 농막</div>
+            <button id="btn-title-start" type="button" class="game-btn title-start-btn font-game">
+                🌱 나만의 농막 시작하기
+            </button>
+            <div class="title-credit">Developed by Nazar The Studio</div>
+        </div>
+    </div>
+
+    <!-- 게임 시작 모달: 농막 이름 짓기 & 기본 색상 커스텀 -->
+    <div id="setup-modal" class="center-modal-backdrop hidden">
+        <div class="glass-panel center-modal">
+            <h2 class="modal-title font-game">🏡 꿈꾸던 농막이 되었나요 - 머무름</h2>
+            <p class="modal-desc">
+                기본으로 <strong>농막</strong>과 <strong>3×3 텃밭</strong>이 제공됩니다.<br>
+                이름과 색깔을 정한 뒤 마당에 직접 배치하고 최종 쉼터까지 가꿔보세요!
+            </p>
+
+            <div>
+                <label class="field-label" for="input-farm-name">농막 이름 짓기 (형용사 + 명사 조합 기본 제공)</label>
+                <div class="name-input-row">
+                    <input id="input-farm-name" type="text" class="text-input" maxlength="20" placeholder="예: 포근한 쉼터">
+                    <button id="btn-random-name" type="button" class="game-btn random-btn">🎲 랜덤</button>
+                </div>
+            </div>
+
+            <div class="color-section">
+                <div>
+                    <span class="field-label">🎨 농막 외벽 색깔</span>
+                    <div id="setup-body-swatches" class="swatch-row"></div>
+                </div>
+                <div>
+                    <span class="field-label">🏠 지붕 포인트 색깔</span>
+                    <div id="setup-roof-swatches" class="swatch-row"></div>
+                </div>
+            </div>
+
+            <button id="btn-go-place" type="button" class="game-btn primary-modal-btn font-game">
+                📍 농막 배치하기 →
+            </button>
+        </div>
+    </div>
+
+    <!-- 슬라이드 업 드로어 -->
+    <div id="drawer-backdrop" class="hidden"></div>
+    <div id="drawer-panel">
+        <div class="glass-panel drawer-box">
+            <div class="drawer-header">
+                <h2 id="drawer-title" class="font-game"></h2>
+                <button id="btn-close-drawer" type="button" class="drawer-close-btn">✕</button>
+            </div>
+            <div id="drawer-content"></div>
+        </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+</body>
+</html>
