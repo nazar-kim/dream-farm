@@ -872,7 +872,7 @@ function initThree() {
     initTitleScreen(Boolean(loaded && setupCompleted));
 }
 
-const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0';
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.1';
 
 function initTitleScreen(hasSavedFarm) {
     isTitleScreen = true;
@@ -935,7 +935,7 @@ function onWindowResize() {
    4. 360도 카메라 오비트 & 작물 Raycasting 입력 처리
 ===================================================================== */
 const CONTROLS_HINT_PC = '👆 좌드래그: 360° 회전 · ✋ 우드래그/방향키: 이동 · 🤏 휠: 확대 · 🎯 R: 시점 초기화';
-const CONTROLS_HINT_TOUCH = '👆 1손가락: 탭 수확·드래그 배치 · ✌️ 2손가락: 이동·확대·비틀어 회전 · 🎯 시점 초기화';
+const CONTROLS_HINT_TOUCH = '👆 1손가락: 드래그 회전·탭 수확 · ✌️ 2손가락: 이동·확대 (배치 시 1손가락 이동)';
 
 let lastTouchTime = 0;
 let lastInputWasTouch = isPrimaryTouchDevice();
@@ -1047,6 +1047,8 @@ function setupInputEvents(dom) {
     const touchState = {
         mode: 'none', // 'none' | 'single' | 'multi'
         hadMultiTouch: false,
+        prevX: 0,
+        prevY: 0,
         downX: 0,
         downY: 0,
         dragActive: false,
@@ -1084,6 +1086,8 @@ function setupInputEvents(dom) {
     const resetTouchState = () => {
         touchState.mode = 'none';
         touchState.hadMultiTouch = false;
+        touchState.prevX = 0;
+        touchState.prevY = 0;
         touchState.downX = 0;
         touchState.downY = 0;
         touchState.dragActive = false;
@@ -1181,6 +1185,8 @@ function setupInputEvents(dom) {
             if (touchState.hadMultiTouch) return;
             const t = e.touches[0];
             touchState.mode = 'single';
+            touchState.prevX = t.clientX;
+            touchState.prevY = t.clientY;
             touchState.downX = t.clientX;
             touchState.downY = t.clientY;
             touchState.dragActive = false;
@@ -1212,9 +1218,21 @@ function setupInputEvents(dom) {
         if (isTitleScreen) return;
         e.preventDefault();
 
-        // 1손가락: 일반 모드에서는 카메라 회전 완전 차단, 배치 모드에서는 트랙패드식 상대 드래그 이동만 허용
+        // 1손가락: 일반 모드(playing)에서는 자유 회전(상하+좌우), 배치 모드에서는 트랙패드식 상대 드래그 이동
         if (e.touches.length === 1 && touchState.mode === 'single' && !touchState.hadMultiTouch) {
-            if (gamePhase !== 'placing') return;
+            if (gamePhase !== 'placing') {
+                if (gamePhase === 'playing') {
+                    const t = e.touches[0];
+                    const dx = t.clientX - touchState.prevX;
+                    const dy = t.clientY - touchState.prevY;
+                    camControl.targetTheta -= dx * 0.0085;
+                    camControl.targetPhi = Math.max(camControl.minPhi, Math.min(camControl.maxPhi, camControl.targetPhi - dy * 0.007));
+                    touchState.prevX = t.clientX;
+                    touchState.prevY = t.clientY;
+                    hideHintOnce();
+                }
+                return;
+            }
 
             const t = e.touches[0];
             const moveDist = Math.hypot(t.clientX - touchState.downX, t.clientY - touchState.downY);
@@ -3147,6 +3165,22 @@ function setupUIEvents() {
         document.getElementById('btn-clock-format').textContent = clockUse24Hour ? '🕒 12시간제' : '🕒 24시간제';
         updateClockDisplay(env.getTimeState().currentTimeValue);
     });
+    document.getElementById('btn-clock-wakelock').addEventListener('click', async () => {
+        playClickSound();
+        if (!('wakeLock' in navigator)) {
+            updateClockWakeLockButton();
+            showToast('⚠️ 이 브라우저는 화면 꺼짐 방지(Wake Lock)를 지원하지 않아요');
+            return;
+        }
+        clockKeepAwake = !clockKeepAwake;
+        if (clockKeepAwake) {
+            await acquireClockWakeLock();
+            showToast('🔆 시계 모드 화면 꺼짐 방지를 켰어요');
+        } else {
+            await releaseClockWakeLock();
+            showToast('🌙 시계 모드 화면 꺼짐 방지를 껐어요');
+        }
+    });
     document.getElementById('btn-dev-gold').addEventListener('click', () => {
         myFarmState.gold += 2000;
         playHarvestSound();
@@ -3311,6 +3345,76 @@ function setupUIEvents() {
 let isClockMode = false;
 let clockUse24Hour = false;
 let clockWidgetPos = { x: 0.5, y: 0.25 }; // 가로 중앙(50%), 상단 25% 기본 위치
+let clockKeepAwake = true;
+let clockWakeLock = null;
+
+function updateClockWakeLockButton() {
+    const btn = document.getElementById('btn-clock-wakelock');
+    if (!btn) return;
+    if (!('wakeLock' in navigator)) {
+        btn.textContent = '⚠️ 켜짐유지 미지원';
+        btn.disabled = true;
+        return;
+    }
+    btn.disabled = false;
+    if (!clockKeepAwake) {
+        btn.textContent = '🌙 켜짐유지 OFF';
+    } else if (clockWakeLock) {
+        btn.textContent = '🔆 켜짐유지 ON';
+    } else {
+        btn.textContent = '🔆 켜짐유지 대기';
+    }
+}
+
+async function acquireClockWakeLock({ silent = false } = {}) {
+    if (!isClockMode || !clockKeepAwake || document.visibilityState !== 'visible') {
+        updateClockWakeLockButton();
+        return;
+    }
+    if (!('wakeLock' in navigator)) {
+        updateClockWakeLockButton();
+        return;
+    }
+    if (clockWakeLock) {
+        updateClockWakeLockButton();
+        return;
+    }
+    try {
+        const sentinel = await navigator.wakeLock.request('screen');
+        if (!isClockMode || !clockKeepAwake) {
+            sentinel.release().catch(() => {});
+            updateClockWakeLockButton();
+            return;
+        }
+        clockWakeLock = sentinel;
+        sentinel.addEventListener('release', () => {
+            if (clockWakeLock === sentinel) {
+                clockWakeLock = null;
+                updateClockWakeLockButton();
+            }
+        });
+        updateClockWakeLockButton();
+    } catch (err) {
+        clockWakeLock = null;
+        updateClockWakeLockButton();
+        if (!silent) {
+            console.warn('Screen Wake Lock 요청 실패:', err);
+        }
+    }
+}
+
+async function releaseClockWakeLock() {
+    const sentinel = clockWakeLock;
+    clockWakeLock = null;
+    if (sentinel) {
+        try {
+            await sentinel.release();
+        } catch {
+            // 이미 해제된 경우 무시
+        }
+    }
+    updateClockWakeLockButton();
+}
 
 function applyClockWidgetPosition() {
     const widget = document.getElementById('clock-widget');
@@ -3411,7 +3515,12 @@ function setClockMode(active) {
     if (isClockMode) {
         updateClockDisplay(env.getTimeState().currentTimeValue);
         applyClockWidgetPosition();
-        showToast('🕰️ 시계를 드래그해 이동 가능 · ESC로 돌아가기');
+        updateClockWakeLockButton();
+        acquireClockWakeLock();
+        const wakeNote = ('wakeLock' in navigator && clockKeepAwake) ? ' · 화면 꺼짐 방지 ON' : '';
+        showToast(`🕰️ 시계를 드래그해 이동 가능 · ESC로 돌아가기${wakeNote}`);
+    } else {
+        releaseClockWakeLock();
     }
 }
 
@@ -3507,6 +3616,8 @@ window.addEventListener('beforeunload', saveGameData);
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
         saveGameData();
+    } else if (document.visibilityState === 'visible' && isClockMode && clockKeepAwake) {
+        acquireClockWakeLock({ silent: true });
     }
 });
 

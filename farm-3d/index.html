@@ -1288,6 +1288,8 @@
         .clock-actions {
             margin-top: 16px;
             display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
             align-items: center;
             gap: 8px;
             pointer-events: auto;
@@ -1511,6 +1513,7 @@
             </div>
             <div class="clock-actions">
                 <button id="btn-clock-format" type="button" class="clock-pill-btn">🕒 24시간제</button>
+                <button id="btn-clock-wakelock" type="button" class="clock-pill-btn">🔆 켜짐유지 ON</button>
                 <button id="btn-exit-clock" type="button" class="clock-pill-btn">✕ 시계 끄기 (ESC)</button>
             </div>
         </div>
@@ -1530,7 +1533,7 @@
             <button id="btn-install-pwa" type="button" class="game-btn title-install-btn hidden">
                 📲 앱으로 설치하기 (PWA)
             </button>
-            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.1.0</div>
+            <div id="title-credit" class="title-credit">Developed by Nazar The Studio · v1.1.1</div>
         </div>
     </div>
 
