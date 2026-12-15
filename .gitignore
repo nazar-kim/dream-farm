@@ -1,6 +1,7 @@
 # 루트 작업·임시 파일 제외 (farm-3d 앱과 .github 워크플로우만 포함)
 .agents/
 3d_from_gemini.html
+GLB_DOWNLOAD/
 
 # OS / Google Drive / Editor 메타 파일
 .DS_Store

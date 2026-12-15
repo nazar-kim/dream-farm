@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
     MODEL_PATHS,
+    createCampfireFireRig,
     createLowPolyMaterial,
     createPlaceholderCabin,
     createPlaceholderCrop,
@@ -239,11 +240,14 @@ export function createGarden(worldGroup) {
     let catVisitCount = 0;
     let lastCatPaletteId = '';
     let catBowlWorldPos = { x: -2.2, z: -0.6 };
+    let firepitActive = false;
+    let firepitWorldPos = { x: -4.0, z: 1.6 };
     let catFieldBounds = { yardBound: 7.1, gateZ: 7.4 };
     let catObstacleBoxes = [];
     let lastRoamingViewKey = '';
     let hutInteriorLight = null;
     let fireLight = null;
+    let fireEffectRig = null;
     let stringLightPoint = null;
     let stringLightStrands = [];
     let extraLights = [];
@@ -282,6 +286,9 @@ export function createGarden(worldGroup) {
     // 비동기 GLB 교체 시 이전 티어/작물/소품 요청이 덮어쓰지 않도록 토큰 관리
     let hutBuildToken = 0;
     let decoBuildToken = 0;
+    let firepitBuildToken = 0;
+    let treeBuildToken = 0;
+    let snowmanBuildToken = 0;
     let cropLoadSeq = 0;
 
     function disposeOwnedResources(obj, insideGlb = false) {
@@ -439,7 +446,7 @@ export function createGarden(worldGroup) {
      * @param {object} decoTransforms 꾸미기 위치/회전 정보
      */
     function buildDecorations(decos, cabinPos = { x: 0.2, z: -2.5 }, decoTransforms = {}) {
-        // 1. 불멍 화로대
+        // 1. 불멍 화로대 (Bonfire.fbx + 불꽃/불티/점광원)
         if (decos.firepit) {
             const t = decoTransforms.firepit || { pos: { x: -4.0, z: 1.6 }, rot: 0 };
             const fpGroup = new THREE.Group();
@@ -447,13 +454,16 @@ export function createGarden(worldGroup) {
             fpGroup.rotation.y = t.rot || 0;
             decoRoots.firepit = fpGroup;
 
+            const hearthSlot = new THREE.Group();
+            fpGroup.add(hearthSlot);
+
             const stoneMat = createLowPolyMaterial(0x767d85);
             for (let i = 0; i < 8; i++) {
                 const angle = (i / 8) * Math.PI * 2;
                 const st = enableShadows(new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), stoneMat));
                 st.position.set(Math.cos(angle) * 0.62, 0.14, Math.sin(angle) * 0.62);
                 st.scale.set(1.1, 0.7, 1.0);
-                fpGroup.add(st);
+                hearthSlot.add(st);
             }
 
             const logMat = createLowPolyMaterial(0x5c3a21);
@@ -462,7 +472,7 @@ export function createGarden(worldGroup) {
                 log.position.set(0, 0.16, 0);
                 log.rotation.z = Math.PI / 2 - 0.25;
                 log.rotation.y = (i / 3) * Math.PI;
-                fpGroup.add(log);
+                hearthSlot.add(log);
             }
 
             const chairMat = createLowPolyMaterial(0x4c6b53);
@@ -483,34 +493,25 @@ export function createGarden(worldGroup) {
                 fpGroup.add(ch);
             });
 
-            const flameColors = [0xff5e1a, 0xff9d2e, 0xffe066];
-            flameColors.forEach((col, i) => {
-                const fMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.92 });
-                const flame = new THREE.Mesh(new THREE.ConeGeometry(0.3 - i * 0.07, 0.75 - i * 0.14, 5), fMat);
-                flame.position.set((i - 1) * 0.06, 0.42 + i * 0.06, (i % 2) * 0.05);
-                flame.userData.baseScale = 1;
-                flame.userData.phase = i * 2.1;
-                fireMeshes.push(flame);
-                fpGroup.add(flame);
+            fireEffectRig = createCampfireFireRig({
+                span: 1.5,
+                height: 0.78,
+                emberCount: 8,
+                lightDistance: 11
             });
+            fpGroup.add(fireEffectRig.group);
+            fireLight = fireEffectRig.pointLight;
 
-            for (let i = 0; i < 6; i++) {
-                const ember = new THREE.Mesh(
-                    new THREE.BoxGeometry(0.06, 0.06, 0.06),
-                    new THREE.MeshBasicMaterial({ color: 0xffb703 })
-                );
-                ember.userData = {
-                    progress: Math.random(),
-                    offsetX: (Math.random() - 0.5) * 0.4,
-                    offsetZ: (Math.random() - 0.5) * 0.4
-                };
-                embers.push(ember);
-                fpGroup.add(ember);
-            }
-
-            fireLight = new THREE.PointLight(0xff7b29, 0, 11, 1.6);
-            fireLight.position.set(0, 0.9, 0);
-            fpGroup.add(fireLight);
+            const fpToken = firepitBuildToken;
+            loadGlbModel(
+                MODEL_PATHS.bonfire,
+                { width: 1.5, height: 0.78, depth: 1.45 },
+                { fitMode: 'contain' }
+            ).then((bonfireObj) => {
+                if (!bonfireObj || fpToken !== firepitBuildToken || decoRoots.firepit !== fpGroup) return;
+                clearGroup(hearthSlot);
+                hearthSlot.add(bonfireObj);
+            });
 
             decoGroup.add(fpGroup);
         }
@@ -702,13 +703,16 @@ export function createGarden(worldGroup) {
             decoGroup.add(dogArea);
         }
 
-        // 6. 크리스마스 트리 (낮에는 4단 전나무+선물상자, 밤에는 오색 전구·황금 별·바닥 광채 점등)
+        // 6. 크리스마스 트리 (New_Year_tree.fbx + 오색 전구·스파클 반짝이·포인트 라이트)
         if (decos.christmasTree) {
             const t = decoTransforms.christmasTree || { pos: { x: 4.5, z: -0.2 }, rot: 0 };
             const treeGroup = new THREE.Group();
             treeGroup.position.set(t.pos.x, 0, t.pos.z);
             treeGroup.rotation.y = t.rot || 0;
             decoRoots.christmasTree = treeGroup;
+
+            const treeBodySlot = new THREE.Group();
+            treeGroup.add(treeBodySlot);
 
             // 붉은 화분 & 흙
             const pot = enableShadows(new THREE.Mesh(
@@ -726,9 +730,9 @@ export function createGarden(worldGroup) {
                 createLowPolyMaterial(0x5c3a21, { roughness: 0.9 })
             ));
             trunk.position.y = 0.62;
-            treeGroup.add(pot, potRim, trunk);
+            treeBodySlot.add(pot, potRim, trunk);
 
-            // 4단 로우폴리 전나무 잎
+            // 4단 로우폴리 전나무 잎 (Fallback)
             const tierSpecs = [
                 { r: 1.02, h: 1.05, y: 1.15, color: 0x1b5e36 },
                 { r: 0.82, h: 0.92, y: 1.72, color: 0x226e40 },
@@ -742,10 +746,10 @@ export function createGarden(worldGroup) {
                 ));
                 cone.position.y = tier.y;
                 cone.rotation.y = idx * 0.35;
-                treeGroup.add(cone);
+                treeBodySlot.add(cone);
             });
 
-            // 꼭대기 황금 별
+            // 꼭대기 황금 별 (Fallback)
             const starMat = new THREE.MeshStandardMaterial({
                 color: 0xfde047,
                 emissive: 0xffd700,
@@ -758,16 +762,37 @@ export function createGarden(worldGroup) {
             star.position.y = 3.12;
             star.scale.set(1.0, 1.25, 0.65);
             treeStarMesh = star;
-            treeGroup.add(star);
+            treeBodySlot.add(star);
 
-            // 나선형 오색 전구 장식 (18개)
+            // 트리 아래 선물 상자 3개 (Fallback)
+            const gifts = [
+                { x: -0.58, z: 0.45, w: 0.36, h: 0.28, d: 0.34, color: 0xd94848, ribbon: 0xfbbf24, ry: 0.3 },
+                { x: 0.56, z: 0.38, w: 0.32, h: 0.24, d: 0.32, color: 0x2b6cb0, ribbon: 0xfef3c7, ry: -0.4 },
+                { x: 0.12, z: 0.66, w: 0.26, h: 0.20, d: 0.26, color: 0xd97706, ribbon: 0xdc2626, ry: 0.15 }
+            ];
+            gifts.forEach((g) => {
+                const box = enableShadows(new THREE.Mesh(
+                    new THREE.BoxGeometry(g.w, g.h, g.d),
+                    createLowPolyMaterial(g.color, { roughness: 0.6 })
+                ));
+                box.position.set(g.x, g.h / 2, g.z);
+                box.rotation.y = g.ry;
+                const rib = new THREE.Mesh(
+                    new THREE.BoxGeometry(g.w + 0.02, g.h + 0.02, 0.06),
+                    createLowPolyMaterial(g.ribbon, { roughness: 0.4 })
+                );
+                box.add(rib);
+                treeBodySlot.add(box);
+            });
+
+            // 나선형 오색 전구 장식 (18개 — FBX 트리 외곽에도 점등되도록 treeGroup 직속 배치)
             const bulbPalette = [0xff4d6d, 0xffd166, 0x38bdf8, 0x4ade80, 0xfff3b0];
             const bulbGeom = new THREE.SphereGeometry(0.058, 8, 6);
             const totalBulbs = 18;
             for (let i = 0; i < totalBulbs; i++) {
                 const u = i / (totalBulbs - 1);
-                const y = 0.82 + u * 1.98;
-                const radius = 0.94 * (1 - u * 0.68) + 0.04;
+                const y = 0.72 + u * 2.15;
+                const radius = 0.96 * (1 - u * 0.72) + 0.05;
                 const angle = u * Math.PI * 6.5;
                 const c = bulbPalette[i % bulbPalette.length];
                 const bMat = new THREE.MeshStandardMaterial({
@@ -805,27 +830,6 @@ export function createGarden(worldGroup) {
                 treeGroup.add(sp);
             }
 
-            // 트리 아래 선물 상자 3개
-            const gifts = [
-                { x: -0.58, z: 0.45, w: 0.36, h: 0.28, d: 0.34, color: 0xd94848, ribbon: 0xfbbf24, ry: 0.3 },
-                { x: 0.56, z: 0.38, w: 0.32, h: 0.24, d: 0.32, color: 0x2b6cb0, ribbon: 0xfef3c7, ry: -0.4 },
-                { x: 0.12, z: 0.66, w: 0.26, h: 0.20, d: 0.26, color: 0xd97706, ribbon: 0xdc2626, ry: 0.15 }
-            ];
-            gifts.forEach((g) => {
-                const box = enableShadows(new THREE.Mesh(
-                    new THREE.BoxGeometry(g.w, g.h, g.d),
-                    createLowPolyMaterial(g.color, { roughness: 0.6 })
-                ));
-                box.position.set(g.x, g.h / 2, g.z);
-                box.rotation.y = g.ry;
-                const rib = new THREE.Mesh(
-                    new THREE.BoxGeometry(g.w + 0.02, g.h + 0.02, 0.06),
-                    createLowPolyMaterial(g.ribbon, { roughness: 0.4 })
-                );
-                box.add(rib);
-                treeGroup.add(box);
-            });
-
             // 밤바닥 은은한 광채 & 따뜻한 포인트 라이트
             const treeGlowMat = new THREE.MeshBasicMaterial({
                 map: softGlowTex,
@@ -845,10 +849,23 @@ export function createGarden(worldGroup) {
             treePointLight = treePoint;
             treeGroup.add(treePoint);
 
+            const tToken = treeBuildToken;
+            loadGlbModel(
+                MODEL_PATHS.christmasTree,
+                { width: 2.2, height: 3.35, depth: 2.2 },
+                { fitMode: 'contain' }
+            ).then((fbxTree) => {
+                if (!fbxTree || tToken !== treeBuildToken || decoRoots.christmasTree !== treeGroup) return;
+                clearGroup(treeBodySlot);
+                treeStarMesh = null;
+                treeStarMaterial = null;
+                treeBodySlot.add(fbxTree);
+            });
+
             decoGroup.add(treeGroup);
         }
 
-        // 7. 겨울 눈사람 (눈받침, 눈덩이 2단, 빨간 목도리, 당근코, 중절모, 나뭇가지 팔)
+        // 7. 겨울 눈사람 (snowman.fbx 비동기 교체 + 까딱이는 애니메이션 유지)
         if (decos.snowman) {
             const t = decoTransforms.snowman || { pos: { x: 2.8, z: 3.4 }, rot: 0 };
             const snowGroup = new THREE.Group();
@@ -862,14 +879,15 @@ export function createGarden(worldGroup) {
             const scarfMat = createLowPolyMaterial(0xdc2626, { roughness: 0.65 });
             const twigMat = createLowPolyMaterial(0x5c3a21, { roughness: 0.9 });
 
+            const bodyPivot = new THREE.Group();
+            const snowSlot = new THREE.Group();
+            bodyPivot.add(snowSlot);
+
             const baseMound = enableShadows(new THREE.Mesh(
                 new THREE.CylinderGeometry(0.68, 0.84, 0.14, 10),
                 moundMat
             ), false, true);
             baseMound.position.y = 0.07;
-            snowGroup.add(baseMound);
-
-            const bodyPivot = new THREE.Group();
 
             const belly = enableShadows(new THREE.Mesh(new THREE.SphereGeometry(0.52, 10, 8), snowMat));
             belly.position.y = 0.50;
@@ -894,7 +912,7 @@ export function createGarden(worldGroup) {
             [0.64, 0.50, 0.36].forEach((by, i) => {
                 const btn = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 6), coalMat);
                 btn.position.set(0, by, 0.46 + (i === 1 ? 0.04 : 0));
-                bodyPivot.add(btn);
+                snowSlot.add(btn);
             });
 
             // 빨간 목도리 & 늘어진 자락
@@ -927,9 +945,22 @@ export function createGarden(worldGroup) {
             armR.rotation.z = -0.85;
             armR.rotation.y = -0.15;
 
-            bodyPivot.add(belly, head, carrot, eyeL, eyeR, scarf, scarfTail, hatGroup, armL, armR);
+            snowSlot.add(baseMound, belly, head, carrot, eyeL, eyeR, scarf, scarfTail, hatGroup, armL, armR);
             snowGroup.add(bodyPivot);
             snowmanRig = { bodyPivot, armR };
+
+            const sToken = snowmanBuildToken;
+            loadGlbModel(
+                MODEL_PATHS.snowman,
+                { width: 1.5, height: 1.65, depth: 1.25 },
+                { fitMode: 'contain' }
+            ).then((fbxSnowman) => {
+                if (!fbxSnowman || sToken !== snowmanBuildToken || decoRoots.snowman !== snowGroup) return;
+                clearGroup(snowSlot);
+                snowSlot.add(fbxSnowman);
+                snowmanRig = { bodyPivot, armR: null };
+            });
+
             decoGroup.add(snowGroup);
         }
 
@@ -1299,6 +1330,29 @@ export function createGarden(worldGroup) {
         };
     }
 
+    function getFirepitWarmSpot() {
+        const lim = Math.max(2.5, catFieldBounds.yardBound - 0.6);
+        const offsets = [
+            { dx: 0.9, dz: 1.8 },
+            { dx: -0.65, dz: 1.85 },
+            { dx: 1.85, dz: 0.55 },
+            { dx: 1.85, dz: -0.65 },
+            { dx: 0.35, dz: -1.8 },
+            { dx: -1.8, dz: 0.7 },
+            { dx: -1.8, dz: -0.75 },
+            { dx: -0.8, dz: -1.8 }
+        ];
+        // 매번 화로대 주위의 다른 따뜻한 자리를 고르기 위해 순환 오프셋 적용
+        const startIdx = Math.floor(Math.random() * offsets.length);
+        for (let k = 0; k < offsets.length; k++) {
+            const o = offsets[(startIdx + k) % offsets.length];
+            const px = Math.max(-lim, Math.min(lim, firepitWorldPos.x + o.dx));
+            const pz = Math.max(-lim, Math.min(lim, firepitWorldPos.z + o.dz));
+            if (!isPointBlockedForCat(px, pz)) return { x: px, z: pz };
+        }
+        return pickCatRoamTarget();
+    }
+
     function spawnRoamingCatOutside() {
         clearCatMeshes();
         catVisitCount += 1;
@@ -1509,6 +1563,10 @@ export function createGarden(worldGroup) {
         const bowlTr = (viewState.decoTransforms && viewState.decoTransforms.catBowl) || { pos: { x: -2.2, z: -0.6 } };
         catBowlWorldPos = { x: bowlTr.pos.x, z: bowlTr.pos.z };
 
+        firepitActive = Boolean(viewState.decorations && viewState.decorations.firepit);
+        const fireTr = (viewState.decoTransforms && viewState.decoTransforms.firepit) || { pos: { x: -4.0, z: 1.6 } };
+        firepitWorldPos = { x: fireTr.pos.x, z: fireTr.pos.z };
+
         const viewKey = `${viewState.ownerName || ''}|${viewState.farmTitle || ''}`;
         if (lastRoamingViewKey && lastRoamingViewKey !== viewKey) {
             destroyRoamingCat();
@@ -1527,7 +1585,7 @@ export function createGarden(worldGroup) {
                 catAI.state = 'to_bowl';
                 assignCatRoute(getBowlStandPos(), true);
                 catAI.stayTimer = Math.max(catAI.stayTimer, 18);
-            } else if (roamingCatRoot && (catAI.state === 'to_bowl' || catAI.state === 'roam_walk')) {
+            } else if (roamingCatRoot && (catAI.state === 'to_bowl' || catAI.state === 'to_firepit' || catAI.state === 'roam_walk')) {
                 resolveCatObstacleOverlap(roamingCatRoot.position, 0.8);
                 if (catAI.finalTarget) {
                     assignCatRoute(catAI.finalTarget, true);
@@ -2029,15 +2087,22 @@ export function createGarden(worldGroup) {
             sp.mesh.rotation.y = elapsed * 3.5 + sp.phase;
         });
 
-        const flicker = 1 + Math.sin(elapsed * 14) * 0.12 + Math.cos(elapsed * 23) * 0.08;
-        if (fireLight) {
-            fireLight.intensity = (0.5 + lightFactor * 5.2) * flicker;
+        if (fireEffectRig) {
+            fireEffectRig.updateLighting(lightFactor, elapsed, {
+                baseIntensity: 0.5,
+                maxNightIntensity: 5.2
+            });
+        } else {
+            const flicker = 1 + Math.sin(elapsed * 14) * 0.12 + Math.cos(elapsed * 23) * 0.08;
+            if (fireLight) {
+                fireLight.intensity = (0.5 + lightFactor * 5.2) * flicker;
+            }
+            fireMeshes.forEach((f) => {
+                const sc = (0.65 + lightFactor * 0.55) * (0.9 + Math.sin(elapsed * 12 + f.userData.phase) * 0.15);
+                f.scale.set(sc, sc * 1.1, sc);
+                f.rotation.y = elapsed * 2 + f.userData.phase;
+            });
         }
-        fireMeshes.forEach((f) => {
-            const sc = (0.65 + lightFactor * 0.55) * (0.9 + Math.sin(elapsed * 12 + f.userData.phase) * 0.15);
-            f.scale.set(sc, sc * 1.1, sc);
-            f.rotation.y = elapsed * 2 + f.userData.phase;
-        });
     }
 
     function buildPathTiles(tiles) {
@@ -2062,6 +2127,9 @@ export function createGarden(worldGroup) {
      * @param {number} currentTimeValue 현재 시간 값 (0~1)
      */
     function rebuildFarmVisuals(viewState, currentTimeValue = 0) {
+        firepitBuildToken += 1;
+        treeBuildToken += 1;
+        snowmanBuildToken += 1;
         clearGroup(hutGroup);
         clearGroup(decoGroup);
         windowMaterials = [];
@@ -2073,6 +2141,7 @@ export function createGarden(worldGroup) {
         snowmanRig = null;
         hutInteriorLight = null;
         fireLight = null;
+        fireEffectRig = null;
         stringLightPoint = null;
         stringLightStrands = [];
         extraLights = [];
@@ -2484,6 +2553,9 @@ export function createGarden(worldGroup) {
         updateCrops(dt, elapsed);
 
         // 화로대 불티 상승
+        if (fireEffectRig) {
+            fireEffectRig.updateEmbers(dt, elapsed, currentTimeValue);
+        }
         embers.forEach((e) => {
             e.userData.progress += dt * 0.65;
             if (e.userData.progress > 1) e.userData.progress = 0;
@@ -2521,37 +2593,77 @@ export function createGarden(worldGroup) {
         // 눈사람 살짝 까딱이며 손 흔들기
         if (snowmanRig) {
             snowmanRig.bodyPivot.rotation.z = Math.sin(elapsed * 1.8) * 0.035;
-            snowmanRig.armR.rotation.z = -0.85 + Math.sin(elapsed * 3.2) * 0.14;
+            if (snowmanRig.armR) {
+                snowmanRig.armR.rotation.z = -0.85 + Math.sin(elapsed * 3.2) * 0.14;
+            }
         }
 
         // 필드 밖에서 찾아와 자유롭게 돌아다니고 일정 시간 후 퇴장/재방문하는 고양이 + 아기고양이 AI
-        const animateCatPose = (rig, isWalking, isEating, walkPhase, timeOffset = 0) => {
+        const animateCatPose = (rig, isWalking, isEating, isSitting, walkPhase, timeOffset = 0, stepDt = 0.016) => {
             if (!rig) return;
+            const blend = Math.min(1, Math.max(0.08, stepDt * 8.5));
+            const lerpRot = (cur, target) => cur + (target - cur) * blend;
+
             if (isWalking) {
                 const swing = Math.sin(walkPhase) * 0.45;
                 rig.legFL.rotation.x = swing;
                 rig.legBR.rotation.x = swing;
                 rig.legFR.rotation.x = -swing;
                 rig.legBL.rotation.x = -swing;
+                rig.bodyPivot.rotation.x = lerpRot(rig.bodyPivot.rotation.x, 0);
                 rig.bodyPivot.position.y = Math.abs(Math.sin(walkPhase)) * 0.035;
-                rig.headPivot.rotation.x = 0.04;
-                rig.headPivot.rotation.z = 0;
+                rig.headPivot.rotation.x = lerpRot(rig.headPivot.rotation.x, 0.04);
+                rig.headPivot.rotation.z = lerpRot(rig.headPivot.rotation.z, 0);
+                rig.tailPivot.rotation.x = lerpRot(rig.tailPivot.rotation.x, 0);
                 rig.tailPivot.rotation.z = Math.sin(elapsed * 5.2 + timeOffset) * 0.28;
+            } else if (isSitting) {
+                // 엉덩이를 내리고 앞발을 세운 고양이 앉기 자세
+                rig.bodyPivot.rotation.x = lerpRot(rig.bodyPivot.rotation.x, -0.46);
+                rig.bodyPivot.position.y = lerpRot(rig.bodyPivot.position.y, -0.055);
+                rig.legFL.rotation.x = lerpRot(rig.legFL.rotation.x, 0.46);
+                rig.legFR.rotation.x = lerpRot(rig.legFR.rotation.x, 0.46);
+                rig.legBL.rotation.x = lerpRot(rig.legBL.rotation.x, -0.95);
+                rig.legBR.rotation.x = lerpRot(rig.legBR.rotation.x, -0.95);
+                rig.headPivot.rotation.x = lerpRot(rig.headPivot.rotation.x, 0.42);
+                rig.headPivot.rotation.z = Math.sin(elapsed * 1.25 + timeOffset) * 0.12;
+                rig.tailPivot.rotation.x = lerpRot(rig.tailPivot.rotation.x, 0.42);
+                rig.tailPivot.rotation.z = Math.sin(elapsed * 2.4 + timeOffset) * 0.42;
             } else {
+                rig.bodyPivot.rotation.x = lerpRot(rig.bodyPivot.rotation.x, 0);
+                rig.bodyPivot.position.y = lerpRot(rig.bodyPivot.position.y, 0);
                 rig.legFL.rotation.x *= 0.82;
                 rig.legFR.rotation.x *= 0.82;
                 rig.legBL.rotation.x *= 0.82;
                 rig.legBR.rotation.x *= 0.82;
-                rig.bodyPivot.position.y *= 0.82;
+                rig.tailPivot.rotation.x = lerpRot(rig.tailPivot.rotation.x, 0);
                 if (isEating) {
-                    rig.headPivot.rotation.x = 0.34 + Math.sin(elapsed * 6.5 + timeOffset) * 0.12;
+                    rig.headPivot.rotation.x = lerpRot(rig.headPivot.rotation.x, 0.34 + Math.sin(elapsed * 6.5 + timeOffset) * 0.12);
                     rig.headPivot.rotation.z = Math.sin(elapsed * 2.1 + timeOffset) * 0.08;
                     rig.tailPivot.rotation.z = Math.sin(elapsed * 6.0 + timeOffset) * 0.42;
                 } else {
-                    rig.headPivot.rotation.x = 0;
+                    rig.headPivot.rotation.x = lerpRot(rig.headPivot.rotation.x, 0);
                     rig.headPivot.rotation.z = Math.sin(elapsed * 1.5 + timeOffset) * 0.14;
                     rig.tailPivot.rotation.z = Math.sin(elapsed * 3.6 + timeOffset) * 0.34;
                 }
+            }
+        };
+
+        const chooseNextRoamAction = () => {
+            if (!catAI) return;
+            catAI.legTimeout = 0;
+            catAI.faceTarget = null;
+            if (catAI.stayTimer <= 0) {
+                catAI.state = 'leave_gate';
+                assignCatRoute({ x: 0.3, z: catFieldBounds.gateZ - 0.9 }, true);
+            } else if (firepitActive && Math.random() < 0.56) {
+                catAI.state = 'to_firepit';
+                assignCatRoute(getFirepitWarmSpot(), true);
+            } else if (Math.random() < 0.25) {
+                catAI.state = 'to_bowl';
+                assignCatRoute(getBowlStandPos(), true);
+            } else {
+                catAI.state = 'roam_walk';
+                assignCatRoute(pickCatRoamTarget(), true);
             }
         };
 
@@ -2576,6 +2688,7 @@ export function createGarden(worldGroup) {
                 const isWalking =
                     catAI.state === 'enter_gate' ||
                     catAI.state === 'to_bowl' ||
+                    catAI.state === 'to_firepit' ||
                     catAI.state === 'roam_walk' ||
                     isLeaving;
 
@@ -2637,6 +2750,8 @@ export function createGarden(worldGroup) {
                                     catAI.flippedOnStuck = false;
                                     if (catAI.state === 'roam_walk') {
                                         assignCatRoute(pickCatRoamTarget(), true);
+                                    } else if (catAI.state === 'to_firepit') {
+                                        assignCatRoute(getFirepitWarmSpot(), true);
                                     } else if (catAI.finalTarget) {
                                         assignCatRoute(catAI.finalTarget, true);
                                     }
@@ -2701,9 +2816,26 @@ export function createGarden(worldGroup) {
                                 catAI.state = 'eating';
                                 catAI.timer = 3.2 + Math.random() * 1.8;
                             }
+                        } else if (catAI.state === 'to_firepit') {
+                            // 화로대 근처 도착 시 모닥불을 바라보며 높은 확률(90%)로 넉넉히 앉아 불멍
+                            if (Math.random() < 0.9) {
+                                catAI.state = 'roam_sit';
+                                catAI.timer = 4.8 + Math.random() * 3.0;
+                                catAI.faceTarget = { x: firepitWorldPos.x, z: firepitWorldPos.z };
+                            } else {
+                                catAI.state = 'roam_idle';
+                                catAI.timer = 2.5 + Math.random() * 1.8;
+                                catAI.faceTarget = { x: firepitWorldPos.x, z: firepitWorldPos.z };
+                            }
                         } else if (catAI.state === 'roam_walk') {
-                            catAI.state = 'roam_idle';
-                            catAI.timer = 2.0 + Math.random() * 2.5;
+                            catAI.faceTarget = null;
+                            if (Math.random() < 0.45) {
+                                catAI.state = 'roam_sit';
+                                catAI.timer = 3.2 + Math.random() * 2.2;
+                            } else {
+                                catAI.state = 'roam_idle';
+                                catAI.timer = 2.0 + Math.random() * 2.0;
+                            }
                         } else if (catAI.state === 'leave_gate') {
                             catAI.state = 'leave_out';
                             assignCatRoute({ x: 0.3, z: catFieldBounds.gateZ + 1.2 }, false);
@@ -2730,29 +2862,24 @@ export function createGarden(worldGroup) {
                     }
                     catAI.timer -= safeDt;
                     if (catAI.timer <= 0) {
-                        catAI.legTimeout = 0;
-                        if (catAI.stayTimer <= 0) {
-                            catAI.state = 'leave_gate';
-                            assignCatRoute({ x: 0.3, z: catFieldBounds.gateZ - 0.9 }, true);
-                        } else {
-                            catAI.state = 'roam_walk';
-                            assignCatRoute(pickCatRoamTarget(), true);
+                        chooseNextRoamAction();
+                    }
+                } else if (catAI.state === 'roam_idle' || catAI.state === 'roam_sit') {
+                    if (catAI.faceTarget) {
+                        const fdx = catAI.faceTarget.x - pos.x;
+                        const fdz = catAI.faceTarget.z - pos.z;
+                        if (Math.hypot(fdx, fdz) > 0.05) {
+                            const desiredYaw = Math.atan2(fdx, fdz);
+                            const angleDiff = Math.atan2(
+                                Math.sin(desiredYaw - roamingCatRoot.rotation.y),
+                                Math.cos(desiredYaw - roamingCatRoot.rotation.y)
+                            );
+                            roamingCatRoot.rotation.y += angleDiff * Math.min(1, safeDt * 6);
                         }
                     }
-                } else if (catAI.state === 'roam_idle') {
                     catAI.timer -= safeDt;
                     if (catAI.timer <= 0) {
-                        catAI.legTimeout = 0;
-                        if (catAI.stayTimer <= 0) {
-                            catAI.state = 'leave_gate';
-                            assignCatRoute({ x: 0.3, z: catFieldBounds.gateZ - 0.9 }, true);
-                        } else if (Math.random() < 0.28) {
-                            catAI.state = 'to_bowl';
-                            assignCatRoute(getBowlStandPos(), true);
-                        } else {
-                            catAI.state = 'roam_walk';
-                            assignCatRoute(pickCatRoamTarget(), true);
-                        }
+                        chooseNextRoamAction();
                     }
                 }
 
@@ -2775,7 +2902,15 @@ export function createGarden(worldGroup) {
                     if (catMixer) {
                         catMixer.update(safeDt);
                     } else {
-                        animateCatPose(catRig, isWalking, catAI.state === 'eating', catAI.walkPhase, 0);
+                        animateCatPose(
+                            catRig,
+                            isWalking,
+                            catAI.state === 'eating',
+                            catAI.state === 'roam_sit',
+                            catAI.walkPhase,
+                            0,
+                            safeDt
+                        );
                     }
 
                     // 아기 고양이 동행 추적 업데이트 (어미 발자취 트레일 추종 + 끼임 탈출)
@@ -2869,10 +3004,29 @@ export function createGarden(worldGroup) {
                                     Math.cos(kYaw - roamingKittenRoot.rotation.y)
                                 );
                                 roamingKittenRoot.rotation.y += kDiff * Math.min(1, safeDt * 7);
+                            } else if (catAI.state === 'roam_sit' && catAI.faceTarget) {
+                                const fdx = catAI.faceTarget.x - kPos.x;
+                                const fdz = catAI.faceTarget.z - kPos.z;
+                                if (Math.hypot(fdx, fdz) > 0.05) {
+                                    const kYaw = Math.atan2(fdx, fdz);
+                                    const kDiff = Math.atan2(
+                                        Math.sin(kYaw - roamingKittenRoot.rotation.y),
+                                        Math.cos(kYaw - roamingKittenRoot.rotation.y)
+                                    );
+                                    roamingKittenRoot.rotation.y += kDiff * Math.min(1, safeDt * 6);
+                                }
                             }
                         }
 
-                        animateCatPose(kittenRig, kWalking, catAI.state === 'eating' && !kWalking, kittenWalkPhase, 1.4);
+                        animateCatPose(
+                            kittenRig,
+                            kWalking,
+                            catAI.state === 'eating' && !kWalking,
+                            catAI.state === 'roam_sit' && !kWalking,
+                            kittenWalkPhase,
+                            1.4,
+                            safeDt
+                        );
                     }
                 }
             }

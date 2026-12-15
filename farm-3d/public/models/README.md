@@ -1,6 +1,6 @@
-# 3D 모델(.glb) 에셋 안내
+# 3D 모델(.glb / .gltf / .fbx) 에셋 안내
 
-Image-to-3D 도구 등으로 추출한 `.glb` 파일을 이 폴더(`public/models/`)에 배치하면 게임이 자동으로 로드하여 기존 로우폴리 기본 도형(Placeholder) 대신 렌더링합니다.
+외부에서 준비한 `.glb`, `.gltf`, `.fbx` 파일을 이 폴더(`public/models/`)에 배치하면 게임이 자동으로 로드하여 기존 로우폴리 기본 도형(Placeholder) 대신 렌더링합니다.
 
 ## 지원하는 파일 경로
 - **농막 모델**
@@ -15,6 +15,10 @@ Image-to-3D 도구 등으로 추출한 `.glb` 파일을 이 폴더(`public/model
   - 울타리: `fence.glb` (`/models/fence.glb`)
 - **동물 모델**
   - 고양이: `cat.glb` (`/models/cat.glb`, 고양이 밥그릇 배치 시 자동 등장하며 내장 애니메이션이 있으면 `AnimationMixer`로 자동 재생)
+- **마당 꾸미기·환경 모델 (적용됨)**
+  - 불멍 화로대: `bonfire.fbx` (`/models/bonfire.fbx` + `Main_texture.png`, 숯불·불꽃·불티·조명 효과 연동)
+  - 배경 나무·돌·구름: `farming/Plant_Pine_01*.fbx` (`Plant_Pine_Ice_01*.fbx` 겨울 전환), `farming/Rock_A_01~04.fbx`, `farming/Cloud_01~03.fbx` (+ `farming/Color_Palette_01.png`)
+  - 크리스마스 트리 & 눈사람: `christmas/New_Year_tree.fbx`, `christmas/snowman.fbx` (+ `christmas/texture_main.png`)
 
 ## 자동 Fallback 및 정규화 동작
 1. **무에러 Fallback**: 해당 `.glb` 파일이 아직 없거나 손상된 경우, 에러 없이 기본 로우폴리 도형(Placeholder)을 자동으로 렌더링합니다.

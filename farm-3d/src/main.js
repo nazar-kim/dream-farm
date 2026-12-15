@@ -1229,7 +1229,7 @@ function initThree() {
     initTitleScreen(Boolean(loaded && setupCompleted));
 }
 
-const APP_VERSION = PKG_VERSION || '1.2.1';
+const APP_VERSION = PKG_VERSION || '1.2.5';
 
 function updateTitleScreenSaveBadge() {
     const saveBadge = document.getElementById('title-save-badge');

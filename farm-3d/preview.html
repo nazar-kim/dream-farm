@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: ws://localhost:* ws://127.0.0.1:*; worker-src 'self' blob:; object-src 'none'; base-uri 'self';">
+    <title>3D 에셋 미리보기 | 꿈꾸던 농막이 되었나요</title>
+    <style>
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, -apple-system, sans-serif;
+            background: #0f172a;
+            color: #e2e8f0;
+        }
+        .layout {
+            display: flex;
+            width: 100%;
+            height: 100%;
+        }
+        .sidebar {
+            width: 330px;
+            max-width: 42vw;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            background: #111827;
+            border-right: 1px solid rgba(148, 163, 184, 0.18);
+            z-index: 10;
+        }
+        .sidebar-head {
+            padding: 14px 14px 10px;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .brand-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .brand-title {
+            margin: 0;
+            font-size: 1rem;
+            font-weight: 800;
+            color: #f8fafc;
+        }
+        .back-link {
+            text-decoration: none;
+            font-size: 0.76rem;
+            font-weight: 700;
+            color: #a7f3d0;
+            background: rgba(16, 185, 129, 0.16);
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            padding: 5px 10px;
+            border-radius: 9999px;
+        }
+        .back-link:hover { background: rgba(16, 185, 129, 0.28); }
+        .search-row {
+            display: flex;
+            gap: 6px;
+        }
+        .search-input {
+            flex: 1;
+            min-width: 0;
+            padding: 8px 10px;
+            border-radius: 10px;
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            background: #1e293b;
+            color: #f8fafc;
+            font-size: 0.84rem;
+            outline: none;
+        }
+        .search-input:focus {
+            border-color: #38bdf8;
+        }
+        .btn {
+            border: none;
+            cursor: pointer;
+            font-family: inherit;
+            font-weight: 700;
+            border-radius: 10px;
+            padding: 7px 11px;
+            font-size: 0.78rem;
+            color: #e2e8f0;
+            background: #334155;
+            transition: background-color 0.15s ease, transform 0.1s ease;
+        }
+        .btn:hover { background: #475569; }
+        .btn:active { transform: translateY(1px); }
+        .btn.active {
+            background: #0284c7;
+            color: #ffffff;
+        }
+        .btn.emerald {
+            background: #059669;
+            color: #ffffff;
+        }
+        .btn.emerald:hover { background: #047857; }
+        .cat-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            padding: 8px 14px 6px;
+            flex-shrink: 0;
+        }
+        .subcat-row {
+            padding: 0 14px 8px;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+            flex-shrink: 0;
+        }
+        .subcat-select {
+            width: 100%;
+            padding: 7px 10px;
+            border-radius: 10px;
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            background: #1e293b;
+            color: #f8fafc;
+            font-size: 0.8rem;
+            font-weight: 700;
+            outline: none;
+            cursor: pointer;
+        }
+        .subcat-select:focus {
+            border-color: #38bdf8;
+        }
+        .cat-chip {
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            background: rgba(30, 41, 59, 0.7);
+            color: #cbd5e1;
+            border-radius: 9999px;
+            padding: 4px 9px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .cat-chip.active {
+            background: #10b981;
+            border-color: #10b981;
+            color: #ffffff;
+        }
+        .asset-list {
+            flex: 1;
+            min-height: 160px;
+            overflow-y: auto;
+            padding: 8px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+        .asset-item {
+            width: 100%;
+            text-align: left;
+            border: 1px solid rgba(148, 163, 184, 0.14);
+            background: rgba(30, 41, 59, 0.55);
+            color: #e2e8f0;
+            border-radius: 11px;
+            padding: 8px 10px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .asset-item:hover {
+            background: rgba(51, 65, 85, 0.8);
+        }
+        .asset-item.active {
+            border-color: #38bdf8;
+            background: rgba(14, 165, 233, 0.2);
+        }
+        .asset-meta {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+        .asset-name {
+            font-size: 0.84rem;
+            font-weight: 700;
+            color: #f8fafc;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .asset-sub {
+            font-size: 0.71rem;
+            color: #94a3b8;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .ext-badge {
+            flex-shrink: 0;
+            font-size: 0.68rem;
+            font-weight: 800;
+            padding: 2px 7px;
+            border-radius: 9999px;
+            text-transform: uppercase;
+        }
+        .ext-fbx { background: rgba(99, 102, 241, 0.28); color: #c7d2fe; }
+        .ext-glb { background: rgba(16, 185, 129, 0.28); color: #a7f3d0; }
+        .sidebar-foot {
+            padding: 9px 14px;
+            border-top: 1px solid rgba(148, 163, 184, 0.14);
+            font-size: 0.73rem;
+            color: #94a3b8;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .viewport-wrap {
+            position: relative;
+            flex: 1;
+            min-width: 0;
+            height: 100%;
+        }
+        #viewer-canvas-host {
+            width: 100%;
+            height: 100%;
+        }
+        .top-toolbar {
+            position: absolute;
+            top: 12px;
+            left: 12px;
+            right: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+            pointer-events: none;
+        }
+        .toolbar-group {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+            padding: 6px 10px;
+            border-radius: 14px;
+            background: rgba(15, 23, 42, 0.78);
+            border: 1px solid rgba(148, 163, 184, 0.22);
+            backdrop-filter: blur(8px);
+            pointer-events: auto;
+        }
+        .current-title {
+            font-size: 0.88rem;
+            font-weight: 800;
+            color: #f8fafc;
+            max-width: 260px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .bottom-inspector {
+            position: absolute;
+            left: 12px;
+            right: 12px;
+            bottom: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            padding: 9px 14px;
+            border-radius: 14px;
+            background: rgba(15, 23, 42, 0.82);
+            border: 1px solid rgba(148, 163, 184, 0.22);
+            backdrop-filter: blur(8px);
+            font-size: 0.78rem;
+            pointer-events: auto;
+        }
+        .stats-text {
+            color: #cbd5e1;
+            line-height: 1.45;
+        }
+        .drop-overlay {
+            position: absolute;
+            inset: 16px;
+            border: 3px dashed #38bdf8;
+            border-radius: 20px;
+            background: rgba(14, 165, 233, 0.16);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.1rem;
+            font-weight: 800;
+            color: #e0f2fe;
+            pointer-events: none;
+            z-index: 20;
+        }
+        .drop-overlay.visible { display: flex; }
+        .empty-note {
+            padding: 20px 10px;
+            text-align: center;
+            font-size: 0.82rem;
+            color: #94a3b8;
+            line-height: 1.5;
+        }
+        .sidebar.collapsed {
+            display: none;
+        }
+        .filter-panel.collapsed {
+            display: none;
+        }
+        .hidden-input { display: none; }
+
+        @media (max-width: 780px) {
+            .layout { flex-direction: column; }
+            .sidebar {
+                width: 100%;
+                max-width: none;
+                height: 44vh;
+                border-right: none;
+                border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+            }
+            .viewport-wrap { height: 56vh; }
+            .layout.sidebar-hidden .viewport-wrap { height: 100vh; }
+        }
+    </style>
+</head>
+<body>
+    <div id="preview-layout" class="layout">
+        <aside id="preview-sidebar" class="sidebar">
+            <div class="sidebar-head">
+                <div class="brand-row">
+                    <h1 class="brand-title">📦 3D 에셋 미리보기</h1>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <a class="back-link" href="./">🏡 게임</a>
+                        <button id="btn-collapse-sidebar" class="btn" type="button" title="목록 접기">◀ 접기</button>
+                    </div>
+                </div>
+                <div class="search-row">
+                    <input id="asset-search" class="search-input" type="search" placeholder="모델명·폴더 검색...">
+                    <button id="btn-toggle-filters" class="btn active" type="button" title="팩/폴더 필터 접기·펼치기">🔼 필터</button>
+                    <button id="btn-pick-files" class="btn emerald" type="button" title="PC의 FBX/GLB+텍스처 파일 직접 열기">📂</button>
+                    <input id="local-file-picker" class="hidden-input" type="file" multiple accept=".fbx,.glb,.gltf,.png,.jpg,.jpeg,.webp">
+                </div>
+            </div>
+            <div id="filter-panel" class="filter-panel">
+                <div id="category-bar" class="cat-bar"></div>
+                <div class="subcat-row">
+                    <select id="subcategory-select" class="subcat-select" aria-label="세부 폴더 필터"></select>
+                </div>
+            </div>
+            <div id="asset-list" class="asset-list">
+                <div class="empty-note">로컬 에셋 목록을 불러오는 중입니다...</div>
+            </div>
+            <div class="sidebar-foot">
+                <span id="asset-count-label">총 0개</span>
+                <span>방향키 ← / → 로 빠른 전환</span>
+            </div>
+        </aside>
+
+        <main class="viewport-wrap" id="viewport-wrap">
+            <div id="viewer-canvas-host"></div>
+            <div id="drop-overlay" class="drop-overlay">여기에 .fbx / .glb 와 .png 텍스처를 함께 놓으세요</div>
+
+            <div class="top-toolbar">
+                <div class="toolbar-group">
+                    <button id="btn-toggle-sidebar" class="btn" type="button" title="에셋 목록 열기/접기">📦 목록</button>
+                    <button id="btn-prev" class="btn" type="button" title="이전 모델 (←)">◀</button>
+                    <span id="current-model-title" class="current-title">모델을 선택하세요</span>
+                    <button id="btn-next" class="btn" type="button" title="다음 모델 (→)">▶</button>
+                    <button id="btn-copy-path" class="btn" type="button">📋 경로 복사</button>
+                </div>
+                <div class="toolbar-group">
+                    <button id="btn-bonfire-fire" class="btn active hidden-input" type="button">🔥 불꽃 ON</button>
+                    <button id="btn-kitty-eyes" class="btn active hidden-input" type="button">👀 눈 붙이기 ON</button>
+                    <button id="btn-scale-mode" class="btn active" type="button">📐 크기: 3m 맞춤</button>
+                    <button id="btn-cabin-guide" class="btn" type="button">🏡 농막(4.8m) 비교선</button>
+                    <button id="btn-wireframe" class="btn" type="button">🕸️ 와이어</button>
+                    <button id="btn-autorotate" class="btn active" type="button">🔄 회전 ON</button>
+                    <button id="btn-theme" class="btn" type="button">🌙 밤 배경</button>
+                    <button id="btn-reset-cam" class="btn" type="button">🎯 시점</button>
+                </div>
+            </div>
+
+            <div class="bottom-inspector">
+                <div id="inspector-stats" class="stats-text">좌측 목록에서 모델을 클릭하거나, .fbx + .png 파일을 화면에 드래그해 확인하세요.</div>
+                <div id="inspector-hint" class="stats-text">마우스 좌드래그: 회전 · 우드래그: 이동 · 휠: 줌</div>
+            </div>
+        </main>
+    </div>
+
+    <script type="module" src="./src/preview.js"></script>
+</body>
+</html>

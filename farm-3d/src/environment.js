@@ -136,6 +136,12 @@ export function createEnvironment(scene, worldGroup) {
         const group = new THREE.Group();
         group.position.set(x, 0, z);
 
+        const normalSlot = new THREE.Group();
+        const winterSlot = new THREE.Group();
+        normalSlot.visible = true;
+        winterSlot.visible = false;
+        group.add(normalSlot, winterSlot);
+
         const trunk = enableShadows(
             new THREE.Mesh(
                 new THREE.CylinderGeometry(0.18 * scale, 0.28 * scale, 1.3 * scale, 6),
@@ -143,7 +149,7 @@ export function createEnvironment(scene, worldGroup) {
             )
         );
         trunk.position.y = 0.65 * scale;
-        group.add(trunk);
+        normalSlot.add(trunk);
 
         if (type === 'pine') {
             const pMat1 = createLowPolyMaterial(0x3a8349);
@@ -156,7 +162,7 @@ export function createEnvironment(scene, worldGroup) {
             c2.position.y = 2.4 * scale;
             const c3 = enableShadows(new THREE.Mesh(new THREE.ConeGeometry(0.55 * scale, 1.1 * scale, 6), pMat3));
             c3.position.y = 3.1 * scale;
-            group.add(c1, c2, c3);
+            normalSlot.add(c1, c2, c3);
         } else {
             const rMat1 = createLowPolyMaterial(SEASON_PALETTES.spring.roundLeaf1);
             const rMat2 = createLowPolyMaterial(SEASON_PALETTES.spring.roundLeaf2);
@@ -166,12 +172,31 @@ export function createEnvironment(scene, worldGroup) {
             crown1.position.set(0, 1.9 * scale, 0);
             const crown2 = enableShadows(new THREE.Mesh(new THREE.DodecahedronGeometry(0.7 * scale, 0), rMat2));
             crown2.position.set(0.45 * scale, 1.6 * scale, 0.25 * scale);
-            group.add(crown1, crown2);
+            normalSlot.add(crown1, crown2);
         }
+
+        const entry = { tree: group, normalSlot, winterSlot, baseX: x, baseZ: z };
+        const treeHeight = (type === 'pine' ? 3.55 : 2.85) * scale;
+        const normalUrl = type === 'pine' ? MODEL_PATHS.treePine : MODEL_PATHS.treeAlt;
+        const winterUrl = type === 'pine' ? MODEL_PATHS.treePineWinter : MODEL_PATHS.treeAltWinter;
+
+        loadGlbModel(normalUrl, { height: treeHeight }, { fitMode: 'height' }).then((fbxTree) => {
+            if (!fbxTree) return;
+            normalSlot.clear();
+            normalSlot.add(fbxTree);
+        });
+
+        loadGlbModel(winterUrl, { height: treeHeight }, { fitMode: 'height' }).then((fbxWinter) => {
+            if (!fbxWinter) return;
+            winterSlot.clear();
+            winterSlot.add(fbxWinter);
+            normalSlot.visible = !isWinter;
+            winterSlot.visible = isWinter;
+        });
 
         group.userData.swayOffset = Math.random() * Math.PI * 2;
         swayTrees.push(group);
-        treeEntries.push({ tree: group, baseX: x, baseZ: z });
+        treeEntries.push(entry);
         envGroup.add(group);
     }
 
@@ -236,14 +261,28 @@ export function createEnvironment(scene, worldGroup) {
         createLowPolyTree(-6.6, 1.5, 0.95, 'round');
         createLowPolyTree(6.5, 5.2, 1.0, 'pine');
 
-        // 아기자기한 돌
+        // 아기자기한 돌 (Fallback 먼저 표시 후 Rock_A_01~04.fbx로 교체)
         const rockMat = createLowPolyMaterial(0x949ba3);
-        [[-5.2, -4.6, 0.4], [5.4, -4.5, 0.35], [-6.2, 6.2, 0.45], [5.6, 6.4, 0.3]].forEach(([x, z, s]) => {
+        [[-5.2, -4.6, 0.4], [5.4, -4.5, 0.35], [-6.2, 6.2, 0.45], [5.6, 6.4, 0.3]].forEach(([x, z, s], idx) => {
+            const rockRoot = new THREE.Group();
+            rockRoot.position.set(x, 0, z);
             const rock = enableShadows(new THREE.Mesh(new THREE.DodecahedronGeometry(s, 0), rockMat));
-            rock.position.set(x, s * 0.5, z);
+            rock.position.set(0, s * 0.5, 0);
             rock.scale.set(1.2, 0.75, 1);
-            rockEntries.push({ mesh: rock, baseX: x, baseZ: z });
-            envGroup.add(rock);
+            rockRoot.add(rock);
+            rockEntries.push({ mesh: rockRoot, baseX: x, baseZ: z });
+            envGroup.add(rockRoot);
+
+            const rockUrl = MODEL_PATHS.rocks[idx % MODEL_PATHS.rocks.length];
+            loadGlbModel(
+                rockUrl,
+                { width: s * 2.5, height: s * 1.45, depth: s * 2.2 },
+                { fitMode: 'contain', rotationY: idx * 1.35 }
+            ).then((fbxRock) => {
+                if (!fbxRock) return;
+                rockRoot.clear();
+                rockRoot.add(fbxRock);
+            });
         });
 
         // 울타리 (Fallback 우선 렌더링 후 비동기 .glb 확인)
@@ -265,21 +304,46 @@ export function createEnvironment(scene, worldGroup) {
     }
 
     function buildSkyElements() {
-        // 낮에 떠다니는 로우폴리 구름
-        const cloudMat = createLowPolyMaterial(0xffffff, { roughness: 1.0, transparent: true, opacity: 0.92 });
+        // 낮에 떠다니는 로우폴리 구름 (Cloud_01~03.fbx 비동기 교체 + 밤 투명도 연동)
+        const baseCloudMat = createLowPolyMaterial(0xffffff, { roughness: 1.0, transparent: true, opacity: 0.92 });
         for (let i = 0; i < 5; i++) {
             const cGroup = new THREE.Group();
-            const b1 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.1, 0), cloudMat);
-            const b2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.85, 0), cloudMat);
+            const b1 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.1, 0), baseCloudMat);
+            const b2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.85, 0), baseCloudMat);
             b2.position.set(0.95, -0.15, 0.1);
-            const b3 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.75, 0), cloudMat);
+            const b3 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.75, 0), baseCloudMat);
             b3.position.set(-0.9, -0.2, -0.1);
             cGroup.add(b1, b2, b3);
             cGroup.position.set(-14 + i * 7, 10.5 + (i % 2) * 1.8, -10 + (i % 3) * 6);
             cGroup.scale.set(1.2, 0.7, 0.9);
             cGroup.userData.speed = 0.22 + Math.random() * 0.18;
+            cGroup.userData.cloudMaterials = [baseCloudMat];
             clouds.push(cGroup);
             scene.add(cGroup);
+
+            const cloudUrl = MODEL_PATHS.clouds[i % MODEL_PATHS.clouds.length];
+            loadGlbModel(
+                cloudUrl,
+                { width: 3.4, height: 1.5, depth: 2.2 },
+                { fitMode: 'contain', alignBottom: false, cloneMaterials: true, castShadow: false, receiveShadow: false }
+            ).then((fbxCloud) => {
+                if (!fbxCloud) return;
+                const mats = [];
+                fbxCloud.traverse((child) => {
+                    if (!child.isMesh || !child.material) return;
+                    const arr = Array.isArray(child.material) ? child.material : [child.material];
+                    arr.forEach((m) => {
+                        if (!m) return;
+                        m.transparent = true;
+                        m.opacity = Math.max(0.12, 0.92 - currentTimeValue * 0.78);
+                        mats.push(m);
+                    });
+                });
+                cGroup.clear();
+                cGroup.scale.set(1, 1, 1);
+                cGroup.add(fbxCloud);
+                cGroup.userData.cloudMaterials = mats;
+            });
         }
 
         // 밤하늘 별들
@@ -428,9 +492,13 @@ export function createEnvironment(scene, worldGroup) {
         const lightFactor = Math.min(1, Math.max(0, (t - 0.32) / 0.45));
 
         clouds.forEach((c) => {
-            c.children.forEach((m) => {
-                m.material.opacity = Math.max(0.12, 0.92 - t * 0.78);
-            });
+            const cloudOpacity = Math.max(0.12, 0.92 - t * 0.78);
+            const mats = c.userData.cloudMaterials;
+            if (Array.isArray(mats) && mats.length > 0) {
+                mats.forEach((mat) => {
+                    mat.opacity = cloudOpacity;
+                });
+            }
         });
 
         if (starsMesh) {
@@ -552,6 +620,15 @@ export function createEnvironment(scene, worldGroup) {
         roundLeafMats1.forEach((m) => m.color.setHex(pal.roundLeaf1));
         roundLeafMats2.forEach((m) => m.color.setHex(pal.roundLeaf2));
         pineLeafMats.forEach((m) => m.color.setHex(pal.pineLeaf));
+        treeEntries.forEach((entry) => {
+            if (entry.winterSlot && entry.winterSlot.children.length > 0) {
+                entry.normalSlot.visible = !isWinter;
+                entry.winterSlot.visible = isWinter;
+            } else if (entry.normalSlot) {
+                entry.normalSlot.visible = true;
+                if (entry.winterSlot) entry.winterSlot.visible = false;
+            }
+        });
     }
 
     function setFieldLevel(level = 0) {

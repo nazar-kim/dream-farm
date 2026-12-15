@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 
 const BASE_URL = import.meta.env.BASE_URL || '/';
@@ -17,15 +18,59 @@ export const MODEL_PATHS = {
     cropLettuce: `${BASE_URL}models/crop_lettuce.glb`,
     cropSweetPotato: `${BASE_URL}models/crop_sweetpotato.glb`,
     fence: `${BASE_URL}models/fence.glb`,
-    cat: `${BASE_URL}models/cat.glb`
+    cat: `${BASE_URL}models/cat.glb`,
+    bonfire: `${BASE_URL}models/bonfire.fbx`,
+    treePine: `${BASE_URL}models/farming/Plant_Pine_01.fbx`,
+    treeAlt: `${BASE_URL}models/farming/Plant_Pine_01A.fbx`,
+    treePineWinter: `${BASE_URL}models/farming/Plant_Pine_Ice_01.fbx`,
+    treeAltWinter: `${BASE_URL}models/farming/Plant_Pine_Ice_01A.fbx`,
+    rocks: [
+        `${BASE_URL}models/farming/Rock_A_01.fbx`,
+        `${BASE_URL}models/farming/Rock_A_02.fbx`,
+        `${BASE_URL}models/farming/Rock_A_03.fbx`,
+        `${BASE_URL}models/farming/Rock_A_04.fbx`
+    ],
+    clouds: [
+        `${BASE_URL}models/farming/Cloud_01.fbx`,
+        `${BASE_URL}models/farming/Cloud_02.fbx`,
+        `${BASE_URL}models/farming/Cloud_03.fbx`
+    ],
+    christmasTree: `${BASE_URL}models/christmas/New_Year_tree.fbx`,
+    snowman: `${BASE_URL}models/christmas/snowman.fbx`
 };
 
-// Draco 디코더 및 GLTF 로더 단일 인스턴스 구성
+// Draco 디코더, GLTF 로더, FBX 로더 단일 인스턴스 구성
 const dracoLoader = new DRACOLoader();
 dracoLoader.setDecoderPath(`${BASE_URL}draco/`);
 
 const gltfLoader = new GLTFLoader();
 gltfLoader.setDRACOLoader(dracoLoader);
+
+let customFbxResourcePath = '';
+let activeFbxTextureResolver = null;
+const fbxLoadingManager = new THREE.LoadingManager();
+fbxLoadingManager.setURLModifier((rawUrl) => {
+    if (typeof rawUrl !== 'string') return rawUrl;
+    if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) return rawUrl;
+
+    const normalized = rawUrl.replace(/\\/g, '/');
+    const baseFileName = normalized.split('?')[0].split('/').pop();
+    if (typeof activeFbxTextureResolver === 'function' && baseFileName) {
+        const customResolved = activeFbxTextureResolver(baseFileName, normalized);
+        if (customResolved) return customResolved;
+    }
+
+    // 제작 환경(Windows 절대 경로 C:\... 또는 백슬래시 상대 경로)이 내장된 FBX 텍스처 참조 보정
+    const driveMatch = normalized.match(/^(.*\/)?([A-Za-z]:\/.*)$/);
+    if (driveMatch) {
+        const prefix = customFbxResourcePath || driveMatch[1] || `${BASE_URL}models/`;
+        const fileName = driveMatch[2].split('/').pop();
+        return `${prefix.endsWith('/') ? prefix : `${prefix}/`}${fileName}`;
+    }
+    return normalized;
+});
+
+const fbxLoader = new FBXLoader(fbxLoadingManager);
 
 // 동일 URL 재요청 및 중복 파싱 방지를 위한 템플릿 캐시
 const templateCache = new Map();
@@ -37,6 +82,16 @@ const templateCache = new Map();
 export function configureDracoDecoderPath(path) {
     if (typeof path === 'string' && path.length > 0) {
         dracoLoader.setDecoderPath(path);
+    }
+}
+
+/**
+ * FBX 외부 텍스처(예: Main_texture.png) 탐색 기본 경로를 변경합니다.
+ * @param {string} path 텍스처가 위치한 디렉터리 경로
+ */
+export function configureFbxResourcePath(path) {
+    if (typeof path === 'string') {
+        customFbxResourcePath = path;
     }
 }
 
@@ -175,7 +230,18 @@ export function normalizeModelToGround(model, targetSize, options = {}) {
 
     wrapper.userData.normalizedSize = scaledSize;
     wrapper.userData.isGlbAsset = true;
+    wrapper.userData.isExternalAsset = true;
     return wrapper;
+}
+
+function getBasePathFromUrl(url) {
+    const cleanUrl = url.split('?')[0].split('#')[0];
+    const lastSlash = cleanUrl.lastIndexOf('/');
+    return lastSlash >= 0 ? cleanUrl.slice(0, lastSlash + 1) : '/';
+}
+
+function isFbxUrl(url) {
+    return typeof url === 'string' && url.split('?')[0].split('#')[0].toLowerCase().endsWith('.fbx');
 }
 
 /**
@@ -200,11 +266,25 @@ function isValidGltfBuffer(buffer, url) {
 }
 
 /**
- * 단일 URL에서 GLB/GLTF 씬을 fetch + 파싱합니다. 파일이 없거나 파싱에 실패해도 에러를 던지지 않고 null을 반환합니다.
- * @param {string} url 모델 URL
- * @returns {Promise<THREE.Group|null>}
+ * FBX 바이너리("Kaydara FBX Binary") 또는 ASCII 시그니처를 확인합니다.
+ * @param {ArrayBuffer} buffer 응답 바이트 버퍼
+ * @returns {boolean}
  */
-async function fetchAndParseGlb(url) {
+function isValidFbxBuffer(buffer) {
+    if (!buffer || buffer.byteLength < 24) return false;
+    const head = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(64, buffer.byteLength)));
+    if (head.startsWith('Kaydara FBX Binary')) return true;
+    const trimmed = head.trimStart();
+    if (trimmed.startsWith('<')) return false;
+    return trimmed.startsWith(';');
+}
+
+/**
+ * 단일 URL에서 GLB/GLTF 또는 FBX 파일을 fetch합니다. HTML 응답 등은 null 처리합니다.
+ * @param {string} url 모델 URL
+ * @returns {Promise<ArrayBuffer|null>}
+ */
+async function fetchModelBuffer(url) {
     try {
         const res = await fetch(url, { cache: 'no-cache' });
         if (!res.ok) return null;
@@ -213,31 +293,71 @@ async function fetchAndParseGlb(url) {
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
         if (contentType.includes('text/html')) return null;
 
-        const buffer = await res.arrayBuffer();
-        if (!isValidGltfBuffer(buffer, url)) return null;
-
-        const lastSlash = url.lastIndexOf('/');
-        const basePath = lastSlash >= 0 ? url.slice(0, lastSlash + 1) : '/';
-
-        return await new Promise((resolve) => {
-            gltfLoader.parse(
-                buffer,
-                basePath,
-                (gltf) => resolve(gltf?.scene ? { scene: gltf.scene, animations: gltf.animations || [] } : null),
-                () => resolve(null)
-            );
-        });
+        return await res.arrayBuffer();
     } catch {
         return null;
     }
 }
 
-function getCachedTemplate(url) {
-    if (!url) return Promise.resolve(null);
-    if (!templateCache.has(url)) {
-        templateCache.set(url, fetchAndParseGlb(url));
+/**
+ * 단일 URL에서 GLB/GLTF 씬을 fetch + 파싱합니다. 파일이 없거나 파싱에 실패해도 에러를 던지지 않고 null을 반환합니다.
+ * @param {string} url 모델 URL
+ * @returns {Promise<{scene: THREE.Object3D, animations: Array}|null>}
+ */
+async function fetchAndParseGlb(url) {
+    const buffer = await fetchModelBuffer(url);
+    if (!isValidGltfBuffer(buffer, url)) return null;
+
+    const basePath = getBasePathFromUrl(url);
+    return await new Promise((resolve) => {
+        gltfLoader.parse(
+            buffer,
+            basePath,
+            (gltf) => resolve(gltf?.scene ? { scene: gltf.scene, animations: gltf.animations || [] } : null),
+            () => resolve(null)
+        );
+    });
+}
+
+/**
+ * 단일 URL에서 FBX 모델을 fetch + 파싱합니다. 파일이 없거나 파싱에 실패해도 에러를 던지지 않고 null을 반환합니다.
+ * @param {string} url .fbx 모델 URL
+ * @param {string} [resourcePath] 외부 텍스처 경로 재정의
+ * @returns {Promise<{scene: THREE.Object3D, animations: Array}|null>}
+ */
+async function fetchAndParseFbx(url, resourcePath = '', textureResolver = null) {
+    const buffer = await fetchModelBuffer(url);
+    if (!isValidFbxBuffer(buffer)) return null;
+
+    const basePath = getBasePathFromUrl(url);
+    const effectiveResourcePath = resourcePath || customFbxResourcePath || basePath;
+    fbxLoader.setResourcePath(effectiveResourcePath);
+
+    try {
+        activeFbxTextureResolver = typeof textureResolver === 'function' ? textureResolver : null;
+        const fbxScene = fbxLoader.parse(buffer, basePath);
+        if (!fbxScene) return null;
+        return {
+            scene: fbxScene,
+            animations: Array.isArray(fbxScene.animations) ? fbxScene.animations : []
+        };
+    } catch {
+        return null;
+    } finally {
+        activeFbxTextureResolver = null;
     }
-    return templateCache.get(url);
+}
+
+function getCachedTemplate(url, resourcePath = '', textureResolver = null) {
+    if (!url) return Promise.resolve(null);
+    const cacheKey = resourcePath ? `${url}::${resourcePath}` : url;
+    if (!templateCache.has(cacheKey)) {
+        const loaderPromise = isFbxUrl(url)
+            ? fetchAndParseFbx(url, resourcePath, textureResolver)
+            : fetchAndParseGlb(url);
+        templateCache.set(cacheKey, loaderPromise);
+    }
+    return templateCache.get(cacheKey);
 }
 
 /**
@@ -256,16 +376,20 @@ function cloneObjectMaterials(root) {
 }
 
 /**
- * 지정된 URL의 .glb 모델을 로드하고 목표 크기에 맞춰 정규화합니다.
+ * 지정된 URL의 .glb/.gltf 또는 .fbx 모델을 로드하고 목표 크기에 맞춰 정규화합니다.
  * 파일이 없거나 유효하지 않으면 에러 없이 null을 반환합니다.
  *
- * @param {string} url .glb 파일 경로
+ * @param {string} url 모델 파일 경로 (.glb, .gltf, .fbx)
  * @param {number|object} targetSize 목표 크기
- * @param {object} normalizeOptions 정규화 및 복제 옵션
+ * @param {object} normalizeOptions 정규화, 복제 및 fbxResourcePath 옵션
  * @returns {Promise<THREE.Group|null>}
  */
-export async function loadGlbModel(url, targetSize, normalizeOptions = {}) {
-    const template = await getCachedTemplate(url);
+export async function loadModel(url, targetSize, normalizeOptions = {}) {
+    const template = await getCachedTemplate(
+        url,
+        normalizeOptions.fbxResourcePath || '',
+        normalizeOptions.fbxTextureResolver || null
+    );
     if (!template || !template.scene) return null;
 
     const instance = skeletonClone(template.scene);
@@ -280,27 +404,41 @@ export async function loadGlbModel(url, targetSize, normalizeOptions = {}) {
 }
 
 /**
- * 후보 URL 목록을 순서대로 시도해 가장 먼저 사용 가능한 .glb 모델을 로드합니다.
+ * 후보 URL 목록을 순서대로 시도해 가장 먼저 사용 가능한 모델(.glb/.gltf/.fbx)을 로드합니다.
  *
  * @param {string[]} urls 우선순위별 모델 경로 배열
  * @param {number|object} targetSize 목표 크기
  * @param {object} normalizeOptions 정규화 옵션
- * @returns {Promise<{object: THREE.Group, url: string, isGlb: true}|null>}
+ * @returns {Promise<{object: THREE.Group, url: string, isGlb: true, isExternal: true}|null>}
  */
-export async function loadFirstAvailableGlb(urls, targetSize, normalizeOptions = {}) {
+export async function loadFirstAvailableModel(urls, targetSize, normalizeOptions = {}) {
     if (!Array.isArray(urls)) return null;
     for (const url of urls) {
         if (!url) continue;
-        const object = await loadGlbModel(url, targetSize, normalizeOptions);
+        const object = await loadModel(url, targetSize, normalizeOptions);
         if (object) {
-            return { object, url, isGlb: true };
+            return { object, url, isGlb: true, isExternal: true };
         }
     }
     return null;
 }
 
 /**
- * .glb 로드를 시도하고, 파일이 없을 경우 에러 없이 createFallback() 도형을 대신 반환합니다.
+ * 기존 호출부 호환용 래퍼 (.glb/.gltf/.fbx 모두 지원)
+ */
+export function loadGlbModel(url, targetSize, normalizeOptions = {}) {
+    return loadModel(url, targetSize, normalizeOptions);
+}
+
+/**
+ * 기존 호출부 호환용 래퍼 (.glb/.gltf/.fbx 모두 지원)
+ */
+export function loadFirstAvailableGlb(urls, targetSize, normalizeOptions = {}) {
+    return loadFirstAvailableModel(urls, targetSize, normalizeOptions);
+}
+
+/**
+ * .glb/.gltf/.fbx 로드를 시도하고, 파일이 없을 경우 에러 없이 createFallback() 도형을 대신 반환합니다.
  *
  * @param {object} params
  * @param {string} [params.url] 단일 모델 경로
@@ -308,7 +446,7 @@ export async function loadFirstAvailableGlb(urls, targetSize, normalizeOptions =
  * @param {number|object} params.targetSize 목표 크기
  * @param {object} [params.normalizeOptions] 정규화 옵션
  * @param {Function} params.createFallback 대체 로우폴리 도형 생성 함수
- * @returns {Promise<{object: THREE.Object3D, isGlb: boolean, url: string|null}>}
+ * @returns {Promise<{object: THREE.Object3D, isGlb: boolean, isExternal?: boolean, url: string|null}>}
  */
 export async function loadModelOrFallback({
     url,
@@ -318,13 +456,14 @@ export async function loadModelOrFallback({
     createFallback
 }) {
     const candidates = Array.isArray(urls) && urls.length > 0 ? urls : [url];
-    const loaded = await loadFirstAvailableGlb(candidates, targetSize, normalizeOptions);
+    const loaded = await loadFirstAvailableModel(candidates, targetSize, normalizeOptions);
     if (loaded) return loaded;
 
     const fallbackObj = typeof createFallback === 'function' ? createFallback() : new THREE.Group();
     return {
         object: fallbackObj,
         isGlb: false,
+        isExternal: false,
         url: null
     };
 }
@@ -665,4 +804,203 @@ export function createPlaceholderFenceSegment(x1, z1, x2, z2, posts = 4) {
     });
 
     return group;
+}
+
+/**
+ * 모닥불 중심부에 숯불 코어, 다층 일렁이는 불꽃, 상승 불티, 따뜻한 주황 점광원을 생성합니다.
+ * @param {object} [options] 크기 및 파티클 옵션
+ * @returns {{group: THREE.Group, updateLighting: Function, updateEmbers: Function, update: Function}}
+ */
+export function createCampfireFireRig({
+    span = 1.5,
+    height = 0.78,
+    emberCount = 8,
+    lightDistance = 11
+} = {}) {
+    const safeSpan = Math.max(span, 0.8);
+    const safeHeight = Math.max(height, 0.5);
+    const fireGroup = new THREE.Group();
+
+    const coalMesh = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(safeSpan * 0.14, 0),
+        new THREE.MeshBasicMaterial({ color: 0xff4d00 })
+    );
+    coalMesh.position.set(0, safeHeight * 0.24, 0);
+    coalMesh.scale.set(1.2, 0.55, 1.2);
+    fireGroup.add(coalMesh);
+
+    const flameSpecs = [
+        { color: 0xff4800, r: safeSpan * 0.16, h: safeHeight * 0.92, x: 0, z: 0, y: safeHeight * 0.28, opacity: 0.88, phase: 0.0 },
+        { color: 0xff8c1a, r: safeSpan * 0.125, h: safeHeight * 0.78, x: -safeSpan * 0.03, z: safeSpan * 0.025, y: safeHeight * 0.34, opacity: 0.92, phase: 1.7 },
+        { color: 0xffd13b, r: safeSpan * 0.09, h: safeHeight * 0.62, x: safeSpan * 0.03, z: -safeSpan * 0.02, y: safeHeight * 0.38, opacity: 0.95, phase: 3.1 },
+        { color: 0xfff3b0, r: safeSpan * 0.052, h: safeHeight * 0.42, x: 0, z: 0, y: safeHeight * 0.36, opacity: 0.96, phase: 4.5 }
+    ];
+
+    const flames = flameSpecs.map((spec) => {
+        const mat = new THREE.MeshBasicMaterial({
+            color: spec.color,
+            transparent: true,
+            opacity: spec.opacity
+        });
+        const geo = new THREE.ConeGeometry(spec.r, spec.h, 6);
+        geo.translate(0, spec.h * 0.5, 0);
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(spec.x, spec.y, spec.z);
+        mesh.userData.phase = spec.phase;
+        mesh.userData.baseX = spec.x;
+        mesh.userData.baseZ = spec.z;
+        fireGroup.add(mesh);
+        return mesh;
+    });
+
+    const embers = [];
+    const emberGeo = new THREE.BoxGeometry(safeSpan * 0.028, safeSpan * 0.028, safeSpan * 0.028);
+    for (let i = 0; i < emberCount; i++) {
+        const emberMat = new THREE.MeshBasicMaterial({
+            color: i % 2 === 0 ? 0xffb703 : 0xff6b1a,
+            transparent: true,
+            opacity: 0.95
+        });
+        const ember = new THREE.Mesh(emberGeo, emberMat);
+        ember.userData = {
+            progress: Math.random(),
+            speed: 0.45 + Math.random() * 0.35,
+            radius: safeSpan * (0.04 + Math.random() * 0.14),
+            angleOffset: Math.random() * Math.PI * 2,
+            riseHeight: safeHeight * (1.35 + Math.random() * 0.85)
+        };
+        embers.push(ember);
+        fireGroup.add(ember);
+    }
+
+    const pointLight = new THREE.PointLight(0xff7b29, 0, lightDistance, 1.5);
+    pointLight.position.set(0, safeHeight * 0.8, 0);
+    fireGroup.add(pointLight);
+
+    const baseY = safeHeight * 0.35;
+
+    function updateLighting(lightFactor = 1, elapsed = 0, { baseIntensity = 0.5, maxNightIntensity = 5.2 } = {}) {
+        const coalPulse = 1 + Math.sin(elapsed * 7.5) * 0.08;
+        coalMesh.scale.set(1.2 * coalPulse, 0.55, 1.2 * coalPulse);
+
+        const sizeBias = 0.72 + lightFactor * 0.36;
+        flames.forEach((f, idx) => {
+            const ph = f.userData.phase + elapsed * (8.5 + idx * 1.4);
+            const sy = (0.84 + Math.sin(ph) * 0.22 + Math.cos(ph * 1.7) * 0.08) * sizeBias;
+            const sxz = (0.92 + Math.cos(ph * 1.3) * 0.12) * sizeBias;
+            f.scale.set(sxz, sy, sxz);
+            f.rotation.z = Math.sin(ph * 0.9) * 0.11;
+            f.rotation.x = Math.cos(ph * 1.1) * 0.09;
+            f.position.x = f.userData.baseX + Math.sin(ph * 0.7) * 0.02;
+            f.position.z = f.userData.baseZ + Math.cos(ph * 0.8) * 0.02;
+        });
+
+        const flicker = 1 + Math.sin(elapsed * 14) * 0.12 + Math.cos(elapsed * 23) * 0.08;
+        pointLight.intensity = (baseIntensity + lightFactor * maxNightIntensity) * flicker;
+    }
+
+    function updateEmbers(dt, elapsed, timeScale = 1) {
+        embers.forEach((e) => {
+            e.userData.progress += dt * e.userData.speed;
+            if (e.userData.progress > 1) e.userData.progress -= 1;
+            const p = e.userData.progress;
+            const swirl = elapsed * 2.8 + e.userData.angleOffset + p * 4.0;
+            const r = e.userData.radius * (0.6 + p * 0.7);
+            e.position.set(
+                Math.cos(swirl) * r,
+                baseY + p * e.userData.riseHeight,
+                Math.sin(swirl) * r
+            );
+            const s = Math.max(0.05, (1 - p) * (0.65 + timeScale * 0.5));
+            e.scale.setScalar(s);
+            e.material.opacity = (1 - p) * 0.95;
+        });
+    }
+
+    function update(dt, elapsed, opts = {}) {
+        const lf = opts.lightFactor !== undefined ? opts.lightFactor : 1;
+        updateLighting(lf, elapsed, opts);
+        if (dt > 0) {
+            updateEmbers(dt, elapsed, lf);
+        }
+    }
+
+    return { group: fireGroup, coalMesh, flames, embers, pointLight, updateLighting, updateEmbers, update };
+}
+
+/**
+ * 눈동자(동공/반짝임)가 비어 보이는 고양이(kitty_001.glb)의 머리 본(scull)에
+ * 기존 초록 홍채 정중앙 위치에 맞춰 입체 검은 동공 + 흰색 하이라이트 + 깜빡임을 부착합니다.
+ * @param {THREE.Object3D} modelGroup 고양이 모델 루트
+ * @returns {{group: THREE.Group, update: Function, dispose: Function}|null}
+ */
+export function attachKittyEyesRig(modelGroup) {
+    if (!modelGroup) return null;
+    const scull = modelGroup.getObjectByName('scull');
+    if (!scull) return null;
+
+    const eyesRoot = new THREE.Group();
+    eyesRoot.name = 'KittyCustomEyes';
+
+    const pupilMat = new THREE.MeshStandardMaterial({
+        color: 0x111114,
+        roughness: 0.08,
+        metalness: 0.18
+    });
+    const highlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    const pupilGeo = new THREE.SphereGeometry(0.0046, 14, 12);
+    const sparkGeo = new THREE.SphereGeometry(0.0014, 8, 8);
+    const eyeGroups = [];
+
+    [-1, 1].forEach((side) => {
+        const pivot = new THREE.Group();
+        // Raycast + UV cell(10,4) 측정으로 확인된 기존 초록 눈 정중앙 표면 좌표
+        pivot.position.set(side * 0.0186, 0.0416, 0.0082);
+        const normalDir = new THREE.Vector3(side * 0.37, 0.93, 0.03).normalize();
+        const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), normalDir);
+        pivot.quaternion.copy(quat);
+
+        const pupil = new THREE.Mesh(pupilGeo, pupilMat);
+        pupil.scale.set(0.76, 1.25, 0.36);
+        pupil.position.z = 0.0005;
+
+        const sparkMain = new THREE.Mesh(sparkGeo, highlightMat);
+        sparkMain.position.set(-0.0013, 0.0019, 0.0022);
+
+        const sparkSub = new THREE.Mesh(sparkGeo, highlightMat);
+        sparkSub.scale.setScalar(0.55);
+        sparkSub.position.set(0.0012, -0.0016, 0.002);
+
+        pivot.add(pupil, sparkMain, sparkSub);
+        eyesRoot.add(pivot);
+        eyeGroups.push(pivot);
+    });
+
+    scull.add(eyesRoot);
+
+    function update(_dt, elapsed = 0) {
+        // 약 3.8초 주기로 자연스러운 깜빡임 애니메이션
+        const cycle = elapsed % 3.8;
+        let blinkScaleY = 1;
+        if (cycle > 3.64) {
+            const t = (cycle - 3.64) / 0.16;
+            blinkScaleY = Math.max(0.12, Math.abs(Math.cos(t * Math.PI)));
+        }
+        eyeGroups.forEach((eg) => {
+            eg.scale.y = blinkScaleY;
+        });
+    }
+
+    function dispose() {
+        if (eyesRoot.parent) {
+            eyesRoot.parent.remove(eyesRoot);
+        }
+        pupilGeo.dispose();
+        sparkGeo.dispose();
+        pupilMat.dispose();
+        highlightMat.dispose();
+    }
+
+    return { group: eyesRoot, update, dispose };
 }
